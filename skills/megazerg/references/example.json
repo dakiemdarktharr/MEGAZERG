@@ -1,0 +1,28 @@
+{
+  "goal": "Build an offline inventory report from the supplied snapshot A=Tea/3 and B=Rice/5, sorted by id, with a total and review notes.",
+  "workers": 2,
+  "attempts": 3,
+  "minutes": 45,
+  "tasks": {
+    "schema": {
+      "output": "schema.json", "needs": [],
+      "instruction": "Write a JSON object with a columns array naming the fields.",
+      "check": "Parse JSON and compare columns to id, name, count in order."
+    },
+    "data": {
+      "output": "rows.csv", "needs": [],
+      "instruction": "Transcribe the supplied snapshot as CSV with header id,name,count.",
+      "check": "Parse CSV, require the exact header id,name,count and only rows A,Tea,3 and B,Rice,5 in that order."
+    },
+    "build": {
+      "output": "report.html", "needs": ["schema", "data"], "lane": "preview",
+      "instruction": "Use the declared columns and rows to build a self-contained HTML table with a total.",
+      "check": "Open offline, compare headers and both body rows to the inputs and independently sum the counts to 8."
+    },
+    "accept": {
+      "output": "delivery.md", "needs": ["build"], "lane": "preview",
+      "instruction": "Reopen the delivered page offline and record actual visible rows, total and limitations.",
+      "check": "Compare notes with a fresh offline viewing and the original snapshot, including both names, counts and total 8."
+    }
+  }
+}

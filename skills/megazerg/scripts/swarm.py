@@ -1,0 +1,269 @@
+"""MEGAZERG. Local transactional dispatch ledger. Python 3.10+, stdlib only."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import sys
+import time
+
+
+def require(value, reason):
+    if not value:
+        raise ValueError(reason)
+
+
+def valid_id(s):
+    return isinstance(s, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', s)
+
+
+def local(name):
+    require(isinstance(name, str) and name and not any(c in name for c in ':\\\0'), 'relative path required')
+    p = Path(name)
+    require(not p.is_absolute() and '..' not in p.parts and p.parts, 'path escape')
+    for f in (p, *p.parents):
+        require(not f.is_symlink(), 'symlink')
+    require(p.resolve().is_relative_to(Path.cwd()), 'outside workspace')
+    return p
+
+
+def digest(name):
+    p = local(name)
+    require(p.is_file() and p.stat().st_size, f'missing or empty {name}')
+    h = hashlib.sha256()
+    with p.open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_plan(name):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, f'duplicate key: {key}')
+            result[key] = value
+        return result
+    return json.loads(local(name).read_text(encoding='utf-8-sig'), object_pairs_hook=unique)
+
+
+def validate(plan, *, integrated=True):
+    require(isinstance(plan, dict) and isinstance(plan.get('goal'), str) and plan['goal'].strip(), 'goal')
+    tasks = plan.get('tasks')
+    require(isinstance(tasks, dict) and tasks, 'tasks')
+    for key in ('workers', 'attempts', 'minutes'):
+        require(type(plan.get(key)) is int and 0 < plan[key] <= 100000, key)
+    paths = set()
+    remaining = {}
+    for name, spec in tasks.items():
+        require(valid_id(name) and isinstance(spec, dict), 'task')
+        require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
+        out = local(spec['output']).as_posix().casefold()
+        require(not out.startswith('.swarm/') and out != '.swarm', 'state output')
+        require(all(not ((out+'/').startswith(q+'/') or (q+'/').startswith(out+'/')) for q in paths), 'overlapping outputs')
+        paths.add(out)
+        needs = spec.get('needs')
+        require(isinstance(needs, list) and all(valid_id(k) and k in tasks for k in needs), 'bad dependency')
+        require(valid_id(spec.get('lane', 'free')), 'lane')
+        require(len(set(needs)) == len(needs), 'duplicate dependency')
+        remaining[name] = set(needs)
+    order = []
+    while remaining:
+        ready = sorted(k for k, deps in remaining.items() if deps <= set(order))
+        require(ready, 'dependency cycle')
+        for k in ready:
+            order.append(k)
+            del remaining[k]
+    sinks = set(tasks).difference(*(spec['needs'] for spec in tasks.values()))
+    require(not integrated or len(sinks) == 1, 'connect all branches to one final task: ' + ', '.join(sorted(sinks)))
+    return order
+
+
+def invalid(state):
+    """Return stale nodes and all their consumers, preserving historical records."""
+    bad = set()
+    # Older checkpoints can have multiple terminal tasks. Keep them inspectable.
+    for key in validate(state['plan'], integrated=False):
+        r = state['records'][key]
+        if bad.intersection(state['plan']['tasks'][key]['needs']):
+            bad.add(key)
+        if r['status'] not in ('VERIFIED', 'VERIFYING'):
+            continue
+        try:
+            if digest(state['plan']['tasks'][key]['output']) != r['sha256']:
+                bad.add(key)
+            if r['status'] == 'VERIFIED' and digest(r['proof']) != r['proof_hash']:
+                bad.add(key)
+        except (ValueError, OSError):
+            bad.add(key)
+    return bad
+
+
+def view(state):
+    plan = state['plan']
+    records = state['records']
+    bad = invalid(state)
+    busy = [r for r in records.values() if r['status'] in ('RUNNING', 'VERIFYING')]
+    eligible = []
+    for key, spec in plan['tasks'].items():
+        if records[key]['attempts'] >= plan['attempts'] or key in bad or records[key]['status'] != 'PENDING':
+            continue
+        if any(records[k]['status'] != 'VERIFIED' for k in spec['needs']):
+            continue
+        if 'lane' in spec and any(r.get('lane') == spec['lane'] for r in busy):
+            continue
+        eligible.append(key)
+    mode = state['mode']
+    if time.time() >= state['deadline'] and mode == 'active':
+        mode = 'expired'
+    done = not bad and all(r['status'] == 'VERIFIED' for r in records.values())
+    return dict(mode=mode, version=state['version'], goal=plan['goal'], deadline=state['deadline'],
+                stale=sorted(bad), ready=eligible if mode == 'active' and len(busy) < plan['workers'] else [],
+                records=records, accepted=done and mode != 'cancelled')
+
+
+def pending(attempts=0):
+    return {'status': 'PENDING', 'attempts': attempts}
+
+
+def change(state, op, args):
+    if op == 'init':
+        require(not state, 'existing run')
+        plan = read_plan(args[0])
+        order = validate(plan)
+        state.update(plan=plan, version=1, mode='active', deadline=time.time()+60*plan['minutes'],
+                     records={k: pending() for k in order})
+        return
+    require(state and state['mode'] != 'cancelled', 'absent or cancelled run')
+    if op in ('pause', 'resume', 'cancel'):
+        state['mode'] = {'pause': 'paused', 'resume': 'active', 'cancel': 'cancelled'}[op]
+        return
+    plan, records = state['plan'], state['records']
+    if op == 'steer':
+        require(all(r['status'] not in ('RUNNING', 'VERIFYING') for r in records.values()), 'reconcile claims first')
+        new = read_plan(args[0])
+        changed = set()
+        new_records = {}
+        for k in validate(new):
+            spec = new['tasks'][k]
+            if spec != plan['tasks'].get(k) or changed.intersection(spec['needs']):
+                changed.add(k)
+            new_records[k] = pending() if k in changed else records[k]
+        require(changed or new['goal'] == plan['goal'], 'encode goal changes in task specs')
+        require(new['minutes'] == plan['minutes'], 'deadline is immutable')
+        require(all(r['attempts'] < new['attempts'] or r['status'] != 'PENDING'
+                    for r in new_records.values()), 'pending task has no attempts left')
+        state.update(version=state['version']+1, plan=new, records=new_records)
+        return
+    if op == 'repair':
+        bad = invalid(state)
+        for k in bad:
+            r = records[k]
+            require(r['status'] not in ('RUNNING', 'VERIFYING'), 'reconcile claims first')
+            records[k] = pending(r['attempts']) if r['attempts'] < plan['attempts'] else dict(r, status='FAILED')
+        return
+    key = args[0]
+    r, spec = records[key], plan['tasks'][key]
+    if op == 'claim':
+        require(key in view(state)['ready'] and r['attempts'] < plan['attempts'], 'not eligible')
+        require(valid_id(args[1]), 'worker ID')
+        records[key] = r = pending(r['attempts'])
+        r.update(status='RUNNING', token=secrets.token_hex(12), worker=args[1], started=time.time(),
+                 lane=spec.get('lane'), attempts=r['attempts']+1)
+        return
+    require(r['status'] in ('RUNNING', 'VERIFYING') and args[1] == r['token'], 'stale or wrong claim')
+    if op == 'fail':
+        r.update(status='FAILED' if r['attempts'] >= plan['attempts'] else 'PENDING', reason=args[2], ended=time.time())
+        return
+    require(key not in invalid(state), 'stale dependencies or artifact')
+    if op == 'submit':
+        require(r['status'] == 'RUNNING', 'already submitted')
+        r.update(status='VERIFYING', sha256=digest(spec['output']))
+        return
+    require(op == 'verify' and r['status'] == 'VERIFYING', 'submit first')
+    report = local(args[2])
+    require(report.stat().st_size <= 1024*1024, 'oversize evidence')
+    before = digest(args[2])
+    data = json.loads(report.read_text(encoding='utf-8-sig'))
+    require(all(data.get(k) == v for k, v in dict(task=key, token=r['token'], sha256=r['sha256'],
+                check=spec['check'], verdict='PASS').items()), 'wrong evidence or failed check')
+    require(valid_id(data.get('checker')) and data['checker'] != r['worker'], 'separate checker required')
+    require(all(isinstance(data.get(k), str) and data[k].strip() for k in ('method','observed')), 'observations required')
+    require(before == digest(args[2]), 'proof changed')
+    r.update(status='VERIFIED', proof=args[2], proof_hash=before, checker=data['checker'], ended=time.time())
+
+
+def packet(state, key, token):
+    record = state['records'][key]
+    require(state['mode'] != 'cancelled' and record['status'] in ('RUNNING', 'VERIFYING')
+            and record['token'] == token, 'inactive claim')
+    require(key not in invalid(state), 'stale inputs or artifact')
+    plan = state['plan']
+    spec = plan['tasks'][key]
+    inputs = {k: dict(output=plan['tasks'][k]['output'], sha256=state['records'][k]['sha256'])
+              for k in spec['needs']}
+    return dict(goal=plan['goal'], version=state['version'], deadline=state['deadline'],
+                task=key, worker=record['worker'], status=record['status'], inputs=inputs,
+                spec=spec, sha256=record.get('sha256'))
+
+
+def execute(run, op, args):
+    require(valid_id(run), 'run name')
+    if op == 'validate':
+        plan = read_plan(args[0])
+        order = validate(plan)
+        return dict(order=order, roots=[k for k in order if not plan['tasks'][k]['needs']],
+                    final=order[-1])
+    path = local('.swarm/' + run + '.sqlite')
+    if op == 'init':
+        path.parent.mkdir(exist_ok=True)
+        if not (path.parent / '.gitignore').exists():
+            with (path.parent / '.gitignore').open('x') as ignore:
+                ignore.write('*\n')
+    else:
+        require(path.is_file(), 'no such run')
+    db = sqlite3.connect(path, timeout=10)
+    try:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if op == 'init':
+                db.execute('CREATE TABLE IF NOT EXISTS events(t REAL, action TEXT, snapshot TEXT)')
+            row = db.execute('SELECT snapshot FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
+            state = json.loads(row[0]) if row else {}
+            if op == 'packet':
+                require(state, 'absent run')
+                return packet(state, *args)
+            if op != 'status':
+                change(state, op, args)
+                db.execute('INSERT INTO events VALUES (?,?,?)', (time.time(), op, json.dumps(state)))
+            return view(state)
+    finally:
+        db.close()
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--run', default='default')
+    sub = cli.add_subparsers(dest='op', required=True)
+    forms = dict(doctor='', validate='plan', packet='task token', init='plan', status='', pause='', resume='', cancel='', repair='', steer='plan',
+                 claim='task worker', submit='task token', verify='task token evidence', fail='task token reason')
+    for action, fields in forms.items():
+        p = sub.add_parser(action)
+        for field in fields.split():
+            p.add_argument(field)
+    a = cli.parse_args()
+    if a.op == 'doctor':
+        return dict(python=sys.version.split()[0], sqlite=sqlite3.sqlite_version,
+                    on_path={name: bool(shutil.which(name)) for name in ('git','node','gt','bd','dolt','uv','python')},
+                    ledger='local', free_bytes=shutil.disk_usage('.').free)
+    return execute(a.run, a.op, [getattr(a, key) for key in forms[a.op].split()])
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(), indent=2))
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as e:
+        sys.exit(f'Blocked: {e}')

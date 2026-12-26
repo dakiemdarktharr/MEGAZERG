@@ -1,0 +1,11 @@
+build/
+exports/
+.swarm/
+*.lock
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+node_modules/
+.DS_Store

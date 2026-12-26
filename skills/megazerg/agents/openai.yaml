@@ -1,0 +1,4 @@
+interface:
+  display_name: "MEGAZERG"
+  short_description: "Coordinate verified tasks and recover interrupted work"
+  default_prompt: "Use $megazerg to plan, coordinate and verify the selected project."
