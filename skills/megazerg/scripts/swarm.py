@@ -26,7 +26,7 @@ def local(name):
     require(not p.is_absolute() and '..' not in p.parts and p.parts, 'path escape')
     for f in (p, *p.parents):
         require(not f.is_symlink(), 'symlink')
-    require(p.resolve().is_relative_to(Path.cwd()), 'outside workspace')
+    require(p.resolve().is_relative_to(Path.cwd().resolve()), 'outside workspace')
     return p
 
 
@@ -82,6 +82,18 @@ def validate(plan, *, integrated=True):
     return order
 
 
+# Words that report success without saying what was inspected.
+VERDICT_WORDS = frozenset("""0 a all and are as been check checked checker checks code command complete completed
+correct done error errors everything exit exited failed failures fine good great has is it lgtm looks no ok okay
+pass passed passes process result returned status succeeded success successful successfully suite test tested
+tests the this true valid verified verify was were with without works yes zero""".split())
+
+
+def specific(text):
+    """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
+    return bool(set(re.findall(r'\w+', text.casefold())) - VERDICT_WORDS)
+
+
 def invalid(state):
     """Return stale nodes and all their consumers, preserving historical records."""
     bad = set()
@@ -119,9 +131,12 @@ def view(state):
     mode = state['mode']
     if time.time() >= state['deadline'] and mode == 'active':
         mode = 'expired'
+    # Records keep their history. A stale VERIFIED record must not read as current.
+    summary = {k: f"STALE ({r['status']})" if k in bad else r['status'] for k, r in records.items()}
     done = not bad and all(r['status'] == 'VERIFIED' for r in records.values())
     return dict(mode=mode, version=state['version'], goal=plan['goal'], deadline=state['deadline'],
-                stale=sorted(bad), ready=eligible if mode == 'active' and len(busy) < plan['workers'] else [],
+                stale=sorted(bad), summary=summary,
+                ready=eligible if mode == 'active' and len(busy) < plan['workers'] else [],
                 records=records, accepted=done and mode != 'cancelled')
 
 
@@ -188,10 +203,12 @@ def change(state, op, args):
     require(report.stat().st_size <= 1024*1024, 'oversize evidence')
     before = digest(args[2])
     data = json.loads(report.read_text(encoding='utf-8-sig'))
+    require(isinstance(data, dict), 'evidence must be a JSON object')
     require(all(data.get(k) == v for k, v in dict(task=key, token=r['token'], sha256=r['sha256'],
                 check=spec['check'], verdict='PASS').items()), 'wrong evidence or failed check')
     require(valid_id(data.get('checker')) and data['checker'] != r['worker'], 'separate checker required')
     require(all(isinstance(data.get(k), str) and data[k].strip() for k in ('method','observed')), 'observations required')
+    require(specific(data['observed']), 'observed must state what was seen, not only that it passed')
     require(before == digest(args[2]), 'proof changed')
     r.update(status='VERIFIED', proof=args[2], proof_hash=before, checker=data['checker'], ended=time.time())
 

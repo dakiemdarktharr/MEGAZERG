@@ -6,7 +6,9 @@ For changes to the skill, run these checks from the repository root.
 
 ~~~sh
 python skills/megazerg/scripts/swarm.py doctor
-python -B -m unittest discover -s skills/megazerg/tests -v
+python -B skills/megazerg/scripts/check.py
 ~~~
+
+The check command runs the unit tests and the CLI regression. It fails on a missing, skipped or failed test. Add the ID of each new test to skills/megazerg/tests/required.json. Never remove an ID to make the check pass.
 
 Keep project ledgers, private inputs and credentials out of version control. Report the actual execution mode, completed checks and limitations.

@@ -56,14 +56,14 @@ python skills/megazerg/scripts/swarm.py verify schema CLAIM proof-1.json
 python skills/megazerg/scripts/swarm.py status
 ~~~
 
-A checker must have a distinct ID. The ledger verifies binding and file consistency. It cannot authenticate identities or determine whether a supplied observation is truthful. Retain unique proof files in the workspace. Repeat for each eligible task. Acceptance requires all tasks currently verified. Use a new output or fresh run if an artifact is intentionally replaced. Keep the ledger on a trusted local filesystem.
+A checker must have a distinct ID. The ledger verifies binding and file consistency. It rejects an observation made up only of success words or an exit status, such as `exit 0` or `all tests passed`. It cannot authenticate identities or determine whether a supplied observation is truthful. Retain unique proof files in the workspace. Repeat for each eligible task. Acceptance requires all tasks currently verified. Use a new output or fresh run if an artifact is intentionally replaced. Keep the ledger on a trusted local filesystem.
 
 ## Control and recovery
 
 - **pause**, **resume** and **cancel** control dispatch. Cancellation leaves a frozen checkpoint with in-flight claims visible. Stop real jobs via their host and save receipts separately. Wall time continues during pause. Deadline expiry stops new claims. Existing work may finish verification.
-- **status** recomputes hashes. Missing files and changes invalidate dependent proofs. If a claim survived interruption, inspect the output and current worker state. For completed work continue with the existing token. For confirmed failure run **fail schema CLAIM "reason"**. Never blindly reissue a potentially paid action.
+- **status** recomputes hashes. Missing files and changes invalidate dependent proofs. `records` is history and can still say VERIFIED for a stale task. Report the current state from `summary`, which shows `STALE (VERIFIED)`, or from `stale`. If a claim survived interruption, inspect the output and current worker state. For completed work continue with the existing token. For confirmed failure run **fail schema CLAIM "reason"**. Never blindly reissue a potentially paid action.
 - **repair** requeues stale work after unresolved claims in the affected chain have been reconciled. Invalidation retains consumed attempts. A FAILED node needs explicit investigation. Archive an exhausted run and obtain any required budget update before beginning another.
 - **steer new-plan.json** applies a new plan after claims are reconciled. Encode the changed requirement in every directly affected task specification. Changed nodes and consumers reset while independent verified results survive. The original deadline remains. Inspect new resource caps and permissions before steering. Do not bypass retry limits by relabeling the same failure.
 - Check the integrated result again before delivery. If no tasks are ready, inspect running jobs, stale files, expired budgets, cancellation and blocked prerequisites. Stop with a precise blocker when nothing can progress.
 
-Run the isolated tests from the repository root with **python -B -m unittest discover -s skills/megazerg/tests -v**.
+Run the isolated tests from the repository root with **python -B skills/megazerg/scripts/check.py**. Its receipt covers this skill's own test suite and source files. It has no task, token or submitted digest, so it cannot serve as a proof for `verify`.

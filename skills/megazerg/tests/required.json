@@ -1,0 +1,33 @@
+{
+  "required": [
+    "test_check.Gate.test_failures",
+    "test_check.Gate.test_omitted",
+    "test_check.Gate.test_pass",
+    "test_check.Gate.test_printed_success_is_ignored",
+    "test_check.Gate.test_skips",
+    "test_check.Gate.test_zero_tests",
+    "test_cli.Cli.test_bad_evidence_fields",
+    "test_cli.Cli.test_bad_evidence_files",
+    "test_cli.Cli.test_selective_recovery",
+    "test_cli.Cli.test_success_prose_is_not_an_observation",
+    "test_workflow.Ledger.test_concurrent_claim",
+    "test_workflow.Ledger.test_control",
+    "test_workflow.Ledger.test_deadline",
+    "test_workflow.Ledger.test_evidence_cannot_cross_attempts",
+    "test_workflow.Ledger.test_full_and_stale",
+    "test_workflow.Ledger.test_handoff",
+    "test_workflow.Ledger.test_invalid_plan",
+    "test_workflow.Ledger.test_lane",
+    "test_workflow.Ledger.test_preflight",
+    "test_workflow.Ledger.test_recovery_and_failure",
+    "test_workflow.Ledger.test_retry_budget",
+    "test_workflow.Ledger.test_steering",
+    "test_workflow.Ledger.test_symlink",
+    "test_workflow.Ledger.test_template",
+    "test_workflow.Ledger.test_trials",
+    "test_workflow.Ledger.test_workspace_alias"
+  ],
+  "may_skip": [
+    "test_workflow.Ledger.test_symlink"
+  ]
+}

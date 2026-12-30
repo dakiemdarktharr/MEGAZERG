@@ -38,8 +38,12 @@ Run these commands at the repository root.
 
 ~~~sh
 python skills/megazerg/scripts/swarm.py doctor
-python -B -m unittest discover -s skills/megazerg/tests -v
+python -B skills/megazerg/scripts/check.py
 ~~~
+
+The check command discovers the suite in `skills/megazerg/tests` and compares it with the test IDs declared in [required.json](skills/megazerg/tests/required.json). It prints a JSON receipt with the discovered, executed, passed, failed, skipped and expected-failure counts, the outcome of every test and a digest of the skill files. The exit code is nonzero when no test ran, a declared test is missing or did not pass, or a discovered test is not declared. The symlink test may skip on systems that do not permit symlinks. Add `--no-skips` to reject that skip too. CI does.
+
+For plain test output run `python -B -m unittest discover -s skills/megazerg/tests -v`. Discovery from the repository root finds no tests and Python 3.10 and 3.11 still exit with 0 in that case.
 
 ## Workflow
 
@@ -70,7 +74,7 @@ flowchart TD
     class Repair issue
 ```
 
-Each arrow marked **VERIFIED** represents a separate review. If the data changes after integration, its hash no longer matches. The ledger marks the data, build and final review stale. The verified schema stays valid.
+Each arrow marked **VERIFIED** represents a separate review. If the data changes after integration, its hash no longer matches. The ledger marks the data, build and final review stale. `records` keeps the earlier `VERIFIED` status as history, so read `summary`, where the same tasks show `STALE (VERIFIED)`. The verified schema stays valid.
 
 ### 1. Plan and dispatch
 
@@ -133,7 +137,7 @@ flowchart TD
     class Hold,Fail,Failed issue
 ```
 
-The checker inspects the exact file submitted. A [proof document](skills/megazerg/references/ledger.md) must match the task, token, SHA-256 digest and planned check. It must include a distinct checker ID, a method, observations and a `PASS` verdict. The orchestrator is responsible for the checker's independence and the accuracy of the observations.
+The checker inspects the exact file submitted. A [proof document](skills/megazerg/references/ledger.md) must match the task, token, SHA-256 digest and planned check. It must include a distinct checker ID, a method, observations and a `PASS` verdict. An exit status or a phrase such as “all tests passed” is not an observation and is rejected. The orchestrator is responsible for the checker's independence and the accuracy of the observations.
 
 A rejected `verify` leaves the claim in `VERIFYING`. Correct a paperwork error using the same token. If the artifact itself failed, use `fail` and diagnose the defect before claiming another attempt. A new claim gets a new token and needs fresh evidence.
 

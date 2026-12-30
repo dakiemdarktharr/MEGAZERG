@@ -131,6 +131,14 @@ class Ledger(unittest.TestCase):
         with self.assertRaises(ValueError):
             swarm.local('link/away')
 
+    def test_workspace_alias(self):
+        # Windows can report the working directory as a short 8.3 path or a junction.
+        Path('sub').mkdir()
+        with patch('swarm.Path.cwd', return_value=Path.cwd()/'sub'/'..'):
+            self.assertEqual(swarm.local('plan.json'), Path('plan.json'))
+            with self.assertRaises(ValueError):
+                swarm.local('../plan.json')
+
     def test_steering(self):
         self.verify('data')
         self.verify('schema')
