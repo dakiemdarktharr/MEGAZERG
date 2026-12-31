@@ -19,6 +19,7 @@
     "test_workflow.Ledger.test_handoff",
     "test_workflow.Ledger.test_invalid_plan",
     "test_workflow.Ledger.test_lane",
+    "test_workflow.Ledger.test_one_file_cannot_have_two_paths",
     "test_workflow.Ledger.test_order",
     "test_workflow.Ledger.test_overlapping_outputs",
     "test_workflow.Ledger.test_preflight",

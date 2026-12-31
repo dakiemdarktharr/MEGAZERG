@@ -23,12 +23,18 @@ def valid_id(s):
 
 
 def local(name):
-    require(isinstance(name, str) and name and not any(c in name for c in ':\\\0'), 'relative path required')
+    require(isinstance(name, str) and name and not any(c in name for c in ':\\\0'),
+            'relative path with forward slashes required')
     p = Path(name)
     require(not p.is_absolute() and '..' not in p.parts and p.parts, 'path escape')
+    # Windows drops trailing dots and spaces, so "a.txt." would open "a.txt".
+    require(all(part == part.rstrip('. ') for part in p.parts), 'name ends with a dot or space')
     for f in (p, *p.parents):
         require(not f.is_symlink(), 'symlink')
-    require(p.resolve().is_relative_to(Path.cwd().resolve()), 'outside workspace')
+    real, root = p.resolve(), Path.cwd().resolve()
+    require(real.is_relative_to(root), 'outside workspace')
+    # A junction or a short 8.3 name inside the workspace gives one file a second path.
+    require(real.relative_to(root).as_posix().casefold() == p.as_posix().casefold(), 'aliased path')
     return p
 
 

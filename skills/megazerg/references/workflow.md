@@ -18,7 +18,7 @@ Use [example.json](example.json) for a complete fork and join. Replace all domai
 | goal | Nonempty success condition with source identifiers and constraints safe for workers |
 | workers, attempts, minutes | Integers 1–100000 for active claims, claims per task and wall time for new claims |
 | tasks | Object keyed by unique IDs. IDs start with an ASCII letter or digit and allow letters, digits, hyphens and underscores up to 64 characters |
-| output | One nonempty file per task, relative to the private workspace. Use forward slashes. Avoid overlapping paths, symlinks, state, proof and input paths |
+| output | One nonempty file per task, relative to the private workspace. Use forward slashes and no name that ends with a dot or space. Avoid overlapping paths, symlinks, junctions, state, proof and input paths |
 | needs | Array of distinct prerequisite IDs, empty for roots. All branches feed one terminal task |
 | check | Explicit method and expected observations or thresholds |
 | lane | Optional exclusive resource ID |

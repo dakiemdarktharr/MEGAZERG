@@ -213,6 +213,25 @@ class Ledger(unittest.TestCase):
                 else:
                     swarm.validate(self.plan)
 
+    def test_one_file_cannot_have_two_paths(self):
+        for name in ('data.txt.', 'data.txt ', 'data.txt. .', '.swarm./demo.sqlite', 'out /schema.txt'):
+            with self.subTest(output=name):
+                self.plan['tasks']['schema']['output'] = name
+                with self.assertRaisesRegex(ValueError, 'dot or space'):
+                    swarm.validate(self.plan)
+        Path('real').mkdir()
+        link_directory('link', Path('real').resolve())
+        try:
+            self.plan['tasks']['schema']['output'] = 'link/data.txt'
+            with self.assertRaisesRegex(ValueError, 'symlink|aliased path'):
+                swarm.validate(self.plan)
+        finally:
+            os.rmdir('link') if os.name == 'nt' else os.unlink('link')
+        for name in ('.hidden/a.b.txt', 'REAL/Data.txt', './real//x'):
+            with self.subTest(output=name):
+                self.plan['tasks']['schema']['output'] = name
+                swarm.validate(self.plan)
+
     def test_steering(self):
         self.verify('data')
         self.verify('schema')
