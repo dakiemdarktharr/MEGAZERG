@@ -180,7 +180,8 @@ class Cli(unittest.TestCase):
         token, sha = self.submit('schema', SCHEMA)
         cases = ('PASS', 'ok', 'exit 0', 'Checker exited with code 0.', 'All tests passed successfully!',
                  'LGTM', 'Everything looks good', '...', 'exit_code=0', 'returncode: 0', 'rc=0', 'Return code 0',
-                 'All tests are passing', 'ALL_TESTS_PASSED', 'Ran successfully')
+                 'All tests are passing', 'ALL_TESTS_PASSED', 'Ran successfully', 'Exit status 1',
+                 'exit code 0x0', 'All unit tests passed')
         with self.unchanged():
             for text in cases:
                 with self.subTest(observed=text):

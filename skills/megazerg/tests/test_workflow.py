@@ -249,6 +249,59 @@ class Ledger(unittest.TestCase):
                 else:
                     swarm.validate(self.plan)
 
+    def test_link_loop_is_stale(self):
+        self.plan['tasks']['schema']['output'] = 'out/schema.txt'
+        self.store()
+        command('steer', 'plan.json')
+        Path('out').mkdir()
+        token = command('claim', 'schema', 'writer')['records']['schema']['token']
+        Path('out/schema.txt').write_text('schema')
+        command('submit', 'schema', token)
+        Path('out').rename('kept')
+        here = Path.cwd().resolve()
+        # A junction can only be made to a directory that exists.
+        Path('other').mkdir()
+        link_directory('out', here / 'other')
+        Path('other').rmdir()
+        link_directory('other', here / 'out')
+        try:
+            self.assertEqual(command('status')['stale'], ['join', 'schema'])
+            with self.assertRaises(ValueError):
+                command('validate', 'plan.json')
+            self.assertEqual(command('cancel')['mode'], 'cancelled')
+        finally:
+            for name in ('out', 'other'):
+                os.rmdir(name) if os.name == 'nt' else os.unlink(name)
+
+    def test_unreadable_file_is_not_repaired(self):
+        self.verify('schema')
+        self.verify('data')
+        before = command('status')['records']
+        read = swarm.digest
+        def locked(name):
+            if name == 'schema.txt':
+                raise PermissionError(13, 'Permission denied', name)
+            return read(name)
+        with patch('swarm.digest', side_effect=locked):
+            self.assertEqual(command('status')['stale'], ['join', 'schema'])
+            with self.assertRaisesRegex(PermissionError, 'schema.txt'):
+                command('repair')
+        after = command('status')
+        self.assertEqual((after['records'], after['stale'], after['ready']), (before, [], ['join']))
+
+    def test_steering_compares_json_values(self):
+        for first, second in ((0, False), (1, True), (1, 1.0)):
+            with self.subTest(first=first, second=second):
+                self.plan['tasks']['schema']['strict'] = first
+                self.store()
+                command('steer', 'plan.json')
+                self.verify('schema')
+                command('steer', 'plan.json')
+                self.assertEqual(command('status')['summary']['schema'], 'VERIFIED')
+                self.plan['tasks']['schema']['strict'] = second
+                self.store()
+                self.assertEqual(command('steer', 'plan.json')['summary']['schema'], 'PENDING')
+
     def test_one_file_cannot_have_two_paths(self):
         for name in ('data.txt.', 'data.txt ', 'data.txt. .', '.swarm./demo.sqlite', 'out /schema.txt'):
             with self.subTest(output=name):

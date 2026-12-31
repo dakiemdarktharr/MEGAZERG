@@ -31,7 +31,10 @@ def local(name):
     require(all(part == part.rstrip('. ') for part in p.parts), 'name ends with a dot or space')
     for f in (p, *p.parents):
         require(not f.is_symlink(), 'symlink')
-    real, root = p.resolve(), Path.cwd().resolve()
+    try:
+        real, root = p.resolve(), Path.cwd().resolve()
+    except RuntimeError as e:  # Python before 3.13 reports a loop of links this way.
+        raise ValueError(str(e)) from None
     require(real.is_relative_to(root), 'outside workspace')
     # A junction or a short 8.3 name inside the workspace gives one file a second path.
     require(real.relative_to(root).as_posix().casefold() == p.as_posix().casefold(), 'aliased path')
@@ -119,18 +122,25 @@ def validate(plan):
 # Words that report success without saying what was inspected.
 VERDICT_WORDS = frozenset("""0 a all and are as been check checked checker checks code command complete completed
 correct done error errors everything exit exitcode exited exits failed failures fine good great has is it lgtm looks no ok okay
-pass passed passes passing process ran rc result return returncode returned returns run status succeeded success
-successful successfully suite test tested tests the this true valid verified verify was were with without works yes
-zero""".split())
+pass passed passes passing problem problems process ran rc result return returncode returned returns run status succeeded success
+successful successfully suite test tested tests the this true unit valid verified verify was were with without
+works yes zero""".split())
+EXIT_WORDS = frozenset('code exit exitcode exited exits rc returncode'.split())
 
 
 def specific(text):
     """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
-    return bool(set(re.findall(r'[^\W_]+', text.casefold())) - VERDICT_WORDS)
+    words = set(re.findall(r'[^\W_]+', text.casefold()))
+    if words & EXIT_WORDS:
+        words = {w for w in words if not re.fullmatch(r'\d+|0x[0-9a-f]+', w)}
+    return bool(words - VERDICT_WORDS)
 
 
-def invalid(state, read=digest):
-    """Return stale nodes and all their consumers, preserving historical records."""
+def invalid(state, read=digest, *, strict=False):
+    """Return stale nodes and all their consumers, preserving historical records.
+
+    A file that cannot be opened is not current. It may still be unchanged, so strict raises instead.
+    """
     bad = set()
     # The plan was validated by init or steer. Checking its paths again here would
     # block every command, cancel included, once one output path turned bad.
@@ -145,7 +155,9 @@ def invalid(state, read=digest):
                 bad.add(key)
             if r['status'] == 'VERIFIED' and read(r['proof']) != r['proof_hash']:
                 bad.add(key)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as e:
+            if strict and isinstance(e, PermissionError):
+                raise
             bad.add(key)
     return bad
 
@@ -199,7 +211,9 @@ def change(state, op, args, read=digest):
         new_records = {}
         for k in validate(new):
             spec = new['tasks'][k]
-            if spec != plan['tasks'].get(k) or changed.intersection(spec['needs']):
+            # Compare as JSON. Python treats 1, 1.0 and true as equal.
+            old = json.dumps(plan['tasks'].get(k), sort_keys=True)
+            if json.dumps(spec, sort_keys=True) != old or changed.intersection(spec['needs']):
                 changed.add(k)
             new_records[k] = pending() if k in changed else records[k]
         require(changed or new['goal'] == plan['goal'], 'encode goal changes in task specs')
@@ -209,7 +223,7 @@ def change(state, op, args, read=digest):
         state.update(version=state['version']+1, plan=new, records=new_records)
         return
     if op == 'repair':
-        bad = invalid(state, read)
+        bad = invalid(state, read, strict=True)
         for k in bad:
             r = records[k]
             require(r['status'] not in ('RUNNING', 'VERIFYING'), 'reconcile claims first')
@@ -326,5 +340,5 @@ def main():
 if __name__ == '__main__':
     try:
         print(json.dumps(main(), indent=2))
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         sys.exit(f'Blocked: {e}')
