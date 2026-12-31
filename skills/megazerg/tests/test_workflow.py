@@ -408,13 +408,35 @@ class Ledger(unittest.TestCase):
         self.assertEqual(history, list(grid))
         self.assertFalse(Path('unusable').exists())
 
+    def test_trials_keep_the_original_candidate(self):
+        def evaluate(candidate):
+            candidate['seed'] = {0}
+            return {1: 90, 2: 80, 3: 70}[candidate.pop('rate')], True
+        grid = [{'rate': 1}, {'rate': 2}, {'rate': 3}]
+        self.assertEqual(trials.run('log', 100, grid[:2], evaluate), ({'rate': 2}, 80))
+        self.assertEqual(trials.run('log', 100, grid, evaluate), ({'rate': 3}, 70))
+        self.assertEqual(grid, [{'rate': 1}, {'rate': 2}, {'rate': 3}])
+        trials.run('ordered', 100, [dict(a=1, b=2)], lambda k: (80, True))
+        self.assertEqual(trials.run('ordered', 100, [dict(b=2, a=1)], evaluate)[1], 80)
+        trials.run('typed', 100, [1], lambda k: (80, True))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            trials.run('typed', 100, [True], lambda k: (80, True))
+
+    def test_trials_exact_threshold(self):
+        for i, (baseline, value, improvement, kept) in enumerate([(.7, .665, .05, True), (3, 2.7, .1, True), (100, 95, .05, True),
+                                                                  (100, 95.01, .05, False), (100, 100, 0, False)]):
+            with self.subTest(baseline=baseline, value=value):
+                best = trials.run(f'log{i}', baseline, ['A'], lambda k: (value, True), improvement=improvement)
+                self.assertEqual(best[0], 'A' if kept else 'baseline')
+
     def test_trials_record_any_crash(self):
         errors = [subprocess.CalledProcessError(1, 'bench'), subprocess.TimeoutExpired('bench', 1),
-                  AssertionError('wrong result'), AttributeError('missing')]
+                  AssertionError('wrong result'), AttributeError('missing'),
+                  SystemExit(1)]
         def evaluate(k):
             raise errors[k]
-        self.assertEqual(trials.run('log', 100, list(range(4)), evaluate), ('baseline', 100))
-        self.assertEqual([json.loads(x)['decision'] for x in Path('log').read_text().splitlines()[1:]], ['CRASH']*4)
+        self.assertEqual(trials.run('log', 100, list(range(5)), evaluate, budget=5), ('baseline', 100))
+        self.assertEqual([json.loads(x)['decision'] for x in Path('log').read_text().splitlines()[1:]], ['CRASH']*5)
         def stop(k):
             raise KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):

@@ -41,6 +41,8 @@
     "test_workflow.Ledger.test_symlink",
     "test_workflow.Ledger.test_template",
     "test_workflow.Ledger.test_trials",
+    "test_workflow.Ledger.test_trials_exact_threshold",
+    "test_workflow.Ledger.test_trials_keep_the_original_candidate",
     "test_workflow.Ledger.test_trials_record_any_crash",
     "test_workflow.Ledger.test_trials_resume_structured_candidates",
     "test_workflow.Ledger.test_unknown_task",

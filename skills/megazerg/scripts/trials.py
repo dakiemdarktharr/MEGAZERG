@@ -1,4 +1,5 @@
 """Bounded local minimization. Python callbacks run serially, no remote jobs."""
+import copy
 import json
 import math
 from pathlib import Path
@@ -17,23 +18,29 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
         with path.open('x') as f:
             f.write(json.dumps(initial)+'\n')
     header, *rows = map(json.loads, path.read_text().splitlines())
-    if header != initial or [x['candidate'] for x in rows] != logged[:len(rows)]:
+    # Compare text, because Python treats 1 and true as equal.
+    def text(value):
+        return json.dumps(value, sort_keys=True)
+    if header != initial or text([x['candidate'] for x in rows]) != text(logged[:len(rows)]):
         raise ValueError('changed baseline, budget or candidates')
     best = ('baseline', baseline)
     for candidate, row in zip(candidates, rows):
         if row['decision'] == 'KEEP':
             best = candidate, row['value']
-    for candidate in candidates[len(rows):budget]:
+    for candidate, entry in list(zip(candidates, logged))[len(rows):budget]:
         try:
-            value, valid = measure(candidate)
+            # The callback may change its argument. The log and the result keep the original.
+            value, valid = measure(copy.deepcopy(candidate))
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError('invalid measurement')
             decision = 'DISCARD'
-            if valid is True and value < best[1] and (best[1]-value)/best[1] >= improvement:
+            gain = (best[1]-value)/best[1]
+            # 0.7 to 0.665 is 5 percent, but the float result is slightly less.
+            if valid is True and value < best[1] and (gain >= improvement or math.isclose(gain, improvement)):
                 decision = 'KEEP'
                 best = candidate, value
-        except Exception:
+        except (Exception, SystemExit):
             decision, value = 'CRASH', None
         with path.open('a') as f:
-            f.write(json.dumps(dict(candidate=candidate, decision=decision, value=value))+'\n')
+            f.write(json.dumps(dict(candidate=entry, decision=decision, value=value))+'\n')
     return best
