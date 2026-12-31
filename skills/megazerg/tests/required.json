@@ -18,6 +18,7 @@
     "test_workflow.Ledger.test_evidence_cannot_cross_attempts",
     "test_workflow.Ledger.test_full_and_stale",
     "test_workflow.Ledger.test_handoff",
+    "test_workflow.Ledger.test_interrupted_init",
     "test_workflow.Ledger.test_invalid_plan",
     "test_workflow.Ledger.test_lane",
     "test_workflow.Ledger.test_one_file_cannot_have_two_paths",
@@ -27,11 +28,14 @@
     "test_workflow.Ledger.test_reading_does_not_wait_for_a_writer",
     "test_workflow.Ledger.test_recovery_and_failure",
     "test_workflow.Ledger.test_redirected_output_does_not_block_the_run",
+    "test_workflow.Ledger.test_rejected_init_leaves_no_run",
     "test_workflow.Ledger.test_retry_budget",
+    "test_workflow.Ledger.test_runs_can_start_together",
     "test_workflow.Ledger.test_steering",
     "test_workflow.Ledger.test_symlink",
     "test_workflow.Ledger.test_template",
     "test_workflow.Ledger.test_trials",
+    "test_workflow.Ledger.test_unknown_task",
     "test_workflow.Ledger.test_workspace_alias"
   ],
   "may_skip": [

@@ -1,4 +1,5 @@
 import concurrent.futures
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -104,6 +105,36 @@ class Ledger(unittest.TestCase):
             Path('plan.json').write_text(text)
             with self.assertRaisesRegex(ValueError, reason):
                 command('validate', 'plan.json')
+
+    def test_rejected_init_leaves_no_run(self):
+        Path('bad.json').write_text('{}')
+        for plan in ('bad.json', 'absent.json'):
+            with self.assertRaises((ValueError, OSError)):
+                swarm.execute('other', 'init', [plan])
+            self.assertFalse(Path('.swarm/other.sqlite').exists())
+        with self.assertRaisesRegex(ValueError, 'existing run'):
+            command('init', 'plan.json')
+
+    def test_interrupted_init(self):
+        Path('.swarm/empty.sqlite').touch()
+        with contextlib.closing(sqlite3.connect('.swarm/table.sqlite')) as db, db:
+            db.execute('CREATE TABLE events(t REAL, action TEXT, snapshot TEXT)')
+        for run in ('empty', 'table', 'absent'):
+            for op in (['status'], ['packet', 'schema', 'x'], ['claim', 'schema', 'x'], ['cancel']):
+                with self.subTest(run=run, op=op[0]), self.assertRaisesRegex(ValueError, 'no such run'):
+                    swarm.execute(run, op[0], op[1:])
+            self.assertEqual(swarm.execute(run, 'init', ['plan.json'])['ready'], ['schema', 'data'])
+
+    def test_runs_can_start_together(self):
+        # The other process creates .swarm/.gitignore just after this one looked for it.
+        with patch('swarm.Path.exists', return_value=False):
+            swarm.execute('second', 'init', ['plan.json'])
+        self.assertEqual(Path('.swarm/.gitignore').read_text(), '*\n')
+
+    def test_unknown_task(self):
+        for op in (['claim', 'absent', 'writer'], ['packet', 'absent', 'x'], ['fail', 'absent', 'x', 'reason']):
+            with self.subTest(op=op[0]), self.assertRaisesRegex(ValueError, 'unknown task: absent'):
+                command(*op)
 
     def test_handoff(self):
         self.verify('schema')

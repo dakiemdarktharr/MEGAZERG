@@ -183,12 +183,11 @@ def pending(attempts=0):
 def change(state, op, args, read=digest):
     if op == 'init':
         require(not state, 'existing run')
-        plan = read_plan(args[0])
-        order = validate(plan)
+        plan, order = args
         state.update(plan=plan, version=1, mode='active', deadline=time.time()+60*plan['minutes'],
                      records={k: pending() for k in order})
         return
-    require(state and state['mode'] != 'cancelled', 'absent or cancelled run')
+    require(state['mode'] != 'cancelled', 'cancelled run')
     if op in ('pause', 'resume', 'cancel'):
         state['mode'] = {'pause': 'paused', 'resume': 'active', 'cancel': 'cancelled'}[op]
         return
@@ -217,6 +216,7 @@ def change(state, op, args, read=digest):
             records[k] = pending(r['attempts']) if r['attempts'] < plan['attempts'] else dict(r, status='FAILED')
         return
     key = args[0]
+    require(key in records, f'unknown task: {key}')
     r, spec = records[key], plan['tasks'][key]
     if op == 'claim':
         require(key in view(state, read)['ready'] and r['attempts'] < plan['attempts'], 'not eligible')
@@ -251,6 +251,7 @@ def change(state, op, args, read=digest):
 
 
 def packet(state, key, token):
+    require(key in state['records'], f'unknown task: {key}')
     record = state['records'][key]
     require(state['mode'] != 'cancelled' and record['status'] in ('RUNNING', 'VERIFYING')
             and record['token'] == token, 'inactive claim')
@@ -273,10 +274,13 @@ def execute(run, op, args):
                     final=order[-1])
     path = local('.swarm/' + run + '.sqlite')
     if op == 'init':
+        # Reject a bad plan before creating any file.
+        plan = read_plan(args[0])
+        args = plan, validate(plan)
         path.parent.mkdir(exist_ok=True)
-        if not (path.parent / '.gitignore').exists():
-            with (path.parent / '.gitignore').open('x') as ignore:
-                ignore.write('*\n')
+        # Another run in this workspace can create the file first.
+        with contextlib.suppress(FileExistsError), (path.parent / '.gitignore').open('x') as ignore:
+            ignore.write('*\n')
     else:
         require(path.is_file(), 'no such run')
     reading = op in ('status', 'packet')
@@ -287,14 +291,16 @@ def execute(run, op, args):
             db.execute('BEGIN IMMEDIATE')
         if op == 'init':
             db.execute('CREATE TABLE IF NOT EXISTS events(t REAL, action TEXT, snapshot TEXT)')
-        row = db.execute('SELECT snapshot FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
+        # An interrupted init can leave a file without a table or without a record.
+        table = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'events'").fetchone()
+        row = table and db.execute('SELECT snapshot FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
         state = json.loads(row[0]) if row else {}
+        require(state or op == 'init', 'no such run')
         if not reading:
             change(state, op, args, read)
             db.execute('INSERT INTO events VALUES (?,?,?)', (time.time(), op, json.dumps(state)))
     # Hash files for the reply after the lock is released.
     if op == 'packet':
-        require(state, 'absent run')
         return packet(state, *args)
     return view(state, read)
 
