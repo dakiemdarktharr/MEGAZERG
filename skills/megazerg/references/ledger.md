@@ -9,7 +9,7 @@ python skills/megazerg/scripts/swarm.py status
 python skills/megazerg/scripts/swarm.py claim schema author
 ~~~
 
-Add **--run project-id** before the action in all commands when several runs coexist. Keep separate working directories for overlapping mutable outputs. The project-local .swarm directory contains a SQLite file per run. Claims are serialized inside a run. The ready list shows alternatives. A successful claim reserves a worker slot and its optional exclusive lane through verification. Use short alphanumeric identifiers with optional hyphens or underscores. Keep the original working directory for every command.
+Add **--run project-id** before the action in all commands when several runs coexist. Keep separate working directories for overlapping mutable outputs. The project-local .swarm directory contains a SQLite file per run. Its last row holds the full state and earlier rows hold what each command replaced. Claims are serialized inside a run. The ready list shows alternatives. A successful claim reserves a worker slot and its optional exclusive lane through verification. Use short alphanumeric identifiers with optional hyphens or underscores. Keep the original working directory for every command.
 
 Substitute the current records.schema.token for CLAIM. Retrieve the assignment before dispatch. Submit only after the worker writes its nonempty file.
 

@@ -283,6 +283,12 @@ def packet(state, key, token):
                 spec=spec, sha256=record.get('sha256'))
 
 
+def undo(before, after):
+    """Return what one command replaced. Only for commands that keep the plan."""
+    return dict(undo=dict(mode=before['mode'], records={k: r for k, r in before['records'].items()
+                                                        if r != after['records'][k]}))
+
+
 def execute(run, op, args):
     require(valid_id(run), 'run name')
     if op == 'validate':
@@ -311,11 +317,16 @@ def execute(run, op, args):
             db.execute('CREATE TABLE IF NOT EXISTS events(t REAL, action TEXT, snapshot TEXT)')
         # An interrupted init can leave a file without a table or without a record.
         table = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'events'").fetchone()
-        row = table and db.execute('SELECT snapshot FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
+        row = table and db.execute('SELECT snapshot, rowid FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
         state = json.loads(row[0]) if row else {}
         require(state or op == 'init', 'no such run')
         if not reading:
             change(state, op, args, read)
+            # The last row holds the full state. Every earlier row keeps only what the next command
+            # replaced, or the ledger would grow with the square of the number of tasks.
+            if op not in ('init', 'steer'):
+                db.execute('UPDATE events SET snapshot = ? WHERE rowid = ?',
+                           (json.dumps(undo(json.loads(row[0]), state)), row[1]))
             db.execute('INSERT INTO events VALUES (?,?,?)', (time.time(), op, json.dumps(state)))
     # Hash files for the reply after the lock is released.
     if op == 'packet':

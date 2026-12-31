@@ -289,6 +289,56 @@ class Ledger(unittest.TestCase):
         after = command('status')
         self.assertEqual((after['records'], after['stale'], after['ready']), (before, [], ['join']))
 
+    def test_history_is_compact_and_complete(self):
+        def stored():
+            with contextlib.closing(sqlite3.connect('.swarm/demo.sqlite')) as db:
+                return [json.loads(text) for text, in db.execute('SELECT snapshot FROM events ORDER BY rowid')]
+        states = stored()
+        def run(op, *args):
+            command(op, *args)
+            states.append(stored()[-1])
+        def finish(k):
+            run('claim', k, 'writer')
+            token = states[-1]['records'][k]['token']
+            Path(k+'.txt').write_text(k)
+            run('submit', k, token)
+            report = dict(task=k, token=token, sha256=swarm.digest(k+'.txt'), check='contains exactly '+k,
+                          checker='other', method='read', observed=k, verdict='PASS')
+            Path(k+'.json').write_text(json.dumps(report))
+            run('verify', k, token, k+'.json')
+        finish('schema')
+        run('pause')
+        self.plan['tasks']['data']['output'] = 'new.txt'
+        self.store()
+        run('steer', 'plan.json')
+        run('resume')
+        Path('schema.txt').write_text('altered')
+        run('repair')
+        finish('schema')
+        rows = stored()
+        self.assertEqual(len(rows), len(states))
+        # Only the last state and the one that steer replaced are complete.
+        self.assertEqual([i for i, row in enumerate(rows) if 'plan' in row], [4, len(rows)-1])
+        current = None
+        for row, expected in zip(reversed(rows), reversed(states)):
+            if 'undo' in row:
+                current = dict(current, mode=row['undo']['mode'], records=current['records'] | row['undo']['records'])
+            else:
+                current = row
+            self.assertEqual(current, expected)
+
+    def test_older_ledger(self):
+        # Earlier versions stored the full state in every row.
+        full = json.dumps(command('status')['records'])
+        with contextlib.closing(sqlite3.connect('.swarm/demo.sqlite')) as db, db:
+            text, = db.execute('SELECT snapshot FROM events').fetchone()
+            db.executemany('INSERT INTO events VALUES (0, ?, ?)', [('pause', text), ('resume', text)])
+        self.assertEqual(json.dumps(command('status')['records']), full)
+        self.assertEqual(self.verify('schema')['summary']['schema'], 'VERIFIED')
+        with contextlib.closing(sqlite3.connect('.swarm/demo.sqlite')) as db:
+            rows = [text for text, in db.execute('SELECT snapshot FROM events ORDER BY rowid')]
+        self.assertEqual(rows[:2], [text, text])
+
     def test_steering_compares_json_values(self):
         for first, second in ((0, False), (1, True), (1, 1.0)):
             with self.subTest(first=first, second=second):
