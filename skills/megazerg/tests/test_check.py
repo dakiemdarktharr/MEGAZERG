@@ -1,0 +1,81 @@
+"""Run the check entry point as a process against small synthetic suites."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+CHECK = Path(__file__).resolve().parents[1] / 'scripts/check.py'
+
+
+class Gate(unittest.TestCase):
+    def check(self, source, required, *flags, may_skip=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp)
+            if source is not None:
+                (suite / 'test_sample.py').write_text('import unittest\nclass T(unittest.TestCase):\n'
+                    + textwrap.indent(textwrap.dedent(source), '    '), encoding='utf-8')
+            (suite / 'required.json').write_text(json.dumps(
+                dict(required=['test_sample.T.' + k for k in required], may_skip=['test_sample.T.' + k for k in may_skip])))
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, *flags],
+                               capture_output=True, text=True, timeout=60)
+        return p, json.loads(p.stdout) if p.stdout else None
+
+    def rejected(self, *args, reason, **kwargs):
+        p, receipt = self.check(*args, **kwargs)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(receipt['verdict'], 'FAIL')
+        self.assertRegex(' | '.join(receipt['problems']), reason)
+        return receipt['counts']
+
+    def test_pass(self):
+        p, receipt = self.check('def test_a(self): self.assertEqual(1 + 1, 2)', ['test_a'])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(receipt['verdict'], 'PASS')
+        self.assertEqual(receipt['counts'], dict(required=1, discovered=1, executed=1, passed=1, failed=0, errors=0,
+                                                 skipped=0, expected_failures=0, not_run=0))
+        self.assertEqual(receipt['outcomes'], {'test_sample.T.test_a': 'passed'})
+
+    def test_zero_tests(self):
+        self.assertEqual(self.rejected(None, ['test_a'], reason='no tests discovered')['discovered'], 0)
+        p, receipt = self.check('def test_a(self): pass', [])
+        self.assertEqual((p.returncode, receipt), (1, None))
+        self.assertIn('at least one required test', p.stderr)
+
+    def test_omitted(self):
+        self.rejected('def test_a(self): pass', ['test_a', 'test_b'], reason='not discovered: test_sample.T.test_b')
+        self.rejected('def test_a(self): pass\ndef test_new(self): pass', ['test_a'], reason='absent from the manifest')
+
+    def test_skips(self):
+        skipped = "@unittest.skip('later')\ndef test_a(self): pass\n"
+        counts = self.rejected(skipped, ['test_a'], may_skip=['test_a'], reason='no effective passes')
+        self.assertEqual((counts['skipped'], counts['executed'], counts['passed']), (1, 0, 0))
+        mixed = skipped + 'def test_b(self): pass'
+        self.rejected(mixed, ['test_a', 'test_b'], reason='test_a: skipped')
+        self.assertEqual(self.check(mixed, ['test_a', 'test_b'], may_skip=['test_a'])[0].returncode, 0)
+        self.rejected(mixed, ['test_a', 'test_b'], '--no-skips', may_skip=['test_a'], reason='test_a: skipped')
+        self.rejected("def test_a(self):\n    with self.subTest():\n        self.skipTest('x')\ndef test_b(self): pass",
+                      ['test_a', 'test_b'], reason='test_a: skipped')
+
+    def test_failures(self):
+        self.rejected('def test_a(self): self.fail()\ndef test_b(self): pass', ['test_a', 'test_b'], reason='test_a: failed')
+        self.rejected('def test_a(self): 1/0\ndef test_b(self): pass', ['test_a', 'test_b'], reason='test_a: error')
+        self.rejected('@unittest.expectedFailure\ndef test_a(self): self.fail()\ndef test_b(self): pass',
+                      ['test_a', 'test_b'], reason='test_a: expected_failure')
+        self.rejected('def broken(:', ['test_a'], reason='not discovered')
+
+    def test_printed_success_is_ignored(self):
+        fake = '''
+            def test_a(self):
+                import sys
+                for out in (sys.stdout, sys.stderr):
+                    print('{"verdict": "PASS"}\\nRan 99 tests in 0.1s\\n\\nOK', file=out)
+                self.skipTest('nothing checked')
+        '''
+        self.assertEqual(self.rejected(fake, ['test_a'], reason='no effective passes')['passed'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

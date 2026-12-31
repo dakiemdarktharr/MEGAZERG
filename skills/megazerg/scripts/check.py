@@ -1,0 +1,166 @@
+"""Run the declared MEGAZERG tests and print a receipt. Python 3.10+, stdlib only.
+
+An exit code or a printed "OK" is not evidence that tests ran. This entry point
+records the outcome of every test through a unittest result object, compares the
+IDs with tests/required.json and exits nonzero unless each one passed. The receipt
+covers this skill's own test suite. It is not a ledger proof for a task.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import unittest
+
+SKILL = Path(__file__).resolve().parents[1]
+# A test can report more than one outcome through subtests. The worst one stands.
+RANK = ('passed', 'expected_failure', 'skipped', 'failed', 'error')
+
+
+class Outcomes(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.seen = {}
+
+    def note(self, test, outcome):
+        key = getattr(test, 'test_case', test).id()
+        self.seen[key] = max(self.seen.get(key, outcome), outcome, key=RANK.index)
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.note(test, 'passed')
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self.note(test, 'failed')
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self.note(test, 'error')
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self.note(test, 'skipped')
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self.note(test, 'expected_failure')
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self.note(test, 'failed')
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self.note(test, 'failed' if issubclass(err[0], test.failureException) else 'error')
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        if test.id() not in self.seen:
+            self.note(test, 'error')
+
+
+def ids(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from ids(item)
+        else:
+            yield item.id()
+
+
+def declared(path):
+    data = json.loads(path.read_text(encoding='utf-8'))
+    required, may_skip = data.get('required'), data.get('may_skip', [])
+    for names in (required, may_skip):
+        if not (isinstance(names, list) and all(isinstance(k, str) and k.strip() for k in names)
+                and len(set(names)) == len(names)):
+            raise ValueError('test IDs must be a list of unique names')
+    if not required:
+        raise ValueError('declare at least one required test')
+    if not set(may_skip) <= set(required):
+        raise ValueError('may_skip must name required tests')
+    return required, may_skip
+
+
+def fingerprint(*roots):
+    """Bind the receipt to the bytes of the code and tests that were present."""
+    h = hashlib.sha256()
+    for root in roots:
+        for p in sorted(root.rglob('*')):
+            if p.is_file() and '__pycache__' not in p.parts:
+                h.update(f'{p.relative_to(root).as_posix()}\0'.encode())
+                h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def judge(required, may_skip, discovered, seen, no_skips=False):
+    """Return the receipt fields and every reason the run is not acceptable."""
+    problems = []
+    count = {k: sum(v == k for v in seen.values()) for k in RANK}
+    missing = sorted(set(required) - set(discovered))
+    unlisted = sorted((set(discovered) | set(seen)) - set(required))
+    if not discovered:
+        problems.append('no tests discovered')
+    elif not count['passed']:
+        problems.append('no effective passes')
+    if missing:
+        problems.append('required tests not discovered: ' + ', '.join(missing))
+    if unlisted:
+        problems.append('tests or fixtures absent from the manifest: ' + ', '.join(unlisted))
+    for k in required:
+        outcome = seen.get(k, 'not_run')
+        if k in missing or outcome == 'passed':
+            continue
+        if outcome == 'skipped' and k in may_skip and not no_skips:
+            continue
+        problems.append(f'{k}: {outcome}')
+    counts = dict(required=len(required), discovered=len(set(discovered)),
+                  executed=len(seen) - count['skipped'], passed=count['passed'], failed=count['failed'],
+                  errors=count['error'], skipped=count['skipped'], expected_failures=count['expected_failure'],
+                  not_run=len(set(discovered) - set(seen)))
+    return counts, problems
+
+
+def run(suite, manifest, no_skips=False):
+    required, may_skip = declared(manifest)
+    roots = [suite] if suite != SKILL / 'tests' else [SKILL]
+    before = fingerprint(*roots)
+    # Test output belongs on stderr. Stdout carries only the receipt.
+    stdout, sys.stdout = sys.stdout, sys.stderr
+    try:
+        tests = unittest.TestLoader().discover(str(suite))
+        discovered = list(ids(tests))
+        result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
+    finally:
+        sys.stdout = stdout
+    counts, problems = judge(required, may_skip, discovered, result.seen, no_skips)
+    if not result.wasSuccessful() and not problems:
+        problems.append('unittest reported failure')
+    if fingerprint(*roots) != before:
+        problems.append('files changed while tests were running')
+    return dict(receipt='megazerg-check/1', scope='skill test suite, not a ledger proof',
+                verdict='FAIL' if problems else 'PASS', problems=problems, counts=counts,
+                skipped=sorted(k for k, v in result.seen.items() if v == 'skipped'),
+                outcomes=dict(sorted(result.seen.items())), python=sys.version.split()[0],
+                platform=sys.platform, source_sha256=before)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--suite', type=Path, default=SKILL / 'tests')
+    cli.add_argument('--manifest', type=Path)
+    cli.add_argument('--no-skips', action='store_true', help='reject permitted skips too')
+    a = cli.parse_args()
+    suite = a.suite.resolve()
+    receipt = run(suite, a.manifest or suite / 'required.json', a.no_skips)
+    print(json.dumps(receipt, indent=2))
+    return receipt['verdict'] != 'PASS'
+
+
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+    try:
+        sys.exit(main())
+    except (OSError, ImportError, ValueError, TypeError, AttributeError) as e:
+        sys.exit(f'Blocked: {e}')
