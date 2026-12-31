@@ -4,20 +4,31 @@ An exit code or a printed "OK" is not evidence that tests ran. This entry point
 records the outcome of every test through a unittest result object, compares the
 IDs with tests/required.json and exits nonzero unless each one passed. The receipt
 covers this skill's own test suite. It is not a ledger proof for a task.
+
+The tests run in a child process. A test can end that process at any point and with
+any exit code, so this process owns the receipt and the exit code. It accepts only a
+complete result from a child that ended normally.
 """
 import argparse
+import contextlib
 import functools
 import hashlib
 import inspect
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 
 SKILL = Path(__file__).resolve().parents[1]
 # A test can report more than one outcome through subtests. The worst one stands.
 RANK = ('passed', 'expected_failure', 'skipped', 'failed', 'error')
+# Seconds that an interrupted child gets to clean up, once by itself and once after a signal.
+GRACE = 2
 
 
 class Outcomes(unittest.TextTestResult):
@@ -145,15 +156,8 @@ def judge(required, may_skip, discovered, seen, no_skips=False):
     return counts, problems
 
 
-def run(suite, manifest, no_skips=False):
-    required, may_skip = declared(manifest)
-    roots = [suite] if suite != SKILL / 'tests' else [SKILL]
-    before = fingerprint(*roots)
-    # Test output belongs on stderr. Stdout carries only the receipt. Redirect the file
-    # descriptor too, because processes started by a test inherit it.
-    stdout, sys.stdout = sys.stdout, sys.stderr
-    descriptor = os.dup(1)
-    os.dup2(2, 1)
+def execute(suite, result_file):
+    """Child process. Run the tests, then write one complete result."""
     try:
         tests = unittest.TestLoader().discover(str(suite))
         discovered = [case.id() for case in cases(tests)]
@@ -163,21 +167,75 @@ def run(suite, manifest, no_skips=False):
     except SystemExit as e:
         # unittest lets this through from module and class fixtures, even after a failure.
         raise ValueError(f'a fixture stopped the run with SystemExit({e.code})') from None
+    result_file.write_text(json.dumps(dict(discovered=discovered, seen=result.seen,
+                                           successful=result.wasSuccessful())), encoding='utf-8')
+
+
+def wait(child, seconds, received, most):
+    """Wait for the child until the time is up or more than the given number of signals arrived."""
+    end = time.monotonic() + seconds
+    while child.poll() is None and time.monotonic() < end and len(received) <= most:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(.1)
+    return child.poll() is not None
+
+
+def supervise(suite):
+    """Run the child and return its result. Reject a child that ended early, whatever its exit code."""
+    # Record signals instead of raising. An exception while the child is being created
+    # would lose the only handle to it.
+    received, previous = [], {}
+    for number in (signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(number) != signal.SIG_IGN:
+            previous[number] = signal.signal(number, lambda n, frame: received.append(n)) or signal.SIG_DFL
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = Path(tmp).resolve() / 'result.json'
+            # Test output belongs on stderr. Stdout carries only the receipt.
+            sys.stderr.flush()
+            child = subprocess.Popen([sys.executable, '-B', __file__, '--suite', str(suite), '--result', str(result_file)],
+                                     stdout=sys.stderr)
+            try:
+                wait(child, float('inf'), received, 0)
+                # A terminal has already sent Ctrl+C to the child. Other senders have not.
+                if received and not wait(child, GRACE, received, 1) and os.name != 'nt':
+                    child.send_signal(signal.SIGINT)
+                    wait(child, GRACE, received, 1)
+            finally:
+                child.kill()
+                child.wait()
+            if signal.SIGINT in received:
+                raise KeyboardInterrupt
+            if received:
+                sys.exit(128 + received[0])
+            try:
+                result = json.loads(result_file.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                result = None
+            if child.returncode or not result:
+                raise ValueError(f'the test process ended with exit code {child.returncode} '
+                                 + ('after' if result else 'without') + ' a complete result')
+            return result
     finally:
-        # A test can print to sys.__stdout__. Flush that text before stdout is restored.
-        stdout.flush()
-        sys.stdout = stdout
-        os.dup2(descriptor, 1)
-        os.close(descriptor)
-    counts, problems = judge(required, may_skip, discovered, result.seen, no_skips)
-    if not result.wasSuccessful() and not problems:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def run(suite, manifest, no_skips=False):
+    required, may_skip = declared(manifest)
+    roots = [suite] if suite != SKILL / 'tests' else [SKILL]
+    before = fingerprint(*roots)
+    result = supervise(suite)
+    discovered, seen = result['discovered'], result['seen']
+    counts, problems = judge(required, may_skip, discovered, seen, no_skips)
+    if not result['successful'] and not problems:
         problems.append('unittest reported failure')
     if fingerprint(*roots) != before:
         problems.append('files changed while tests were running')
     return dict(receipt='megazerg-check/1', scope='skill test suite, not a ledger proof',
                 verdict='FAIL' if problems else 'PASS', problems=problems, counts=counts,
-                skipped=sorted(k for k, v in result.seen.items() if v == 'skipped'),
-                outcomes=dict(sorted(result.seen.items())), python=sys.version.split()[0],
+                skipped=sorted(k for k, v in seen.items() if v == 'skipped'),
+                outcomes=dict(sorted(seen.items())), python=sys.version.split()[0],
                 platform=sys.platform, source_sha256=before)
 
 
@@ -186,8 +244,11 @@ def main():
     cli.add_argument('--suite', type=Path, default=SKILL / 'tests')
     cli.add_argument('--manifest', type=Path)
     cli.add_argument('--no-skips', action='store_true', help='reject permitted skips too')
+    cli.add_argument('--result', type=Path, help=argparse.SUPPRESS)  # Set only for the child process.
     a = cli.parse_args()
     suite = a.suite.resolve()
+    if a.result:
+        return execute(suite, a.result)
     receipt = run(suite, a.manifest or suite / 'required.json', a.no_skips)
     print(json.dumps(receipt, indent=2))
     return receipt['verdict'] != 'PASS'
