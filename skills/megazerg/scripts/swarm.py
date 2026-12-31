@@ -48,14 +48,24 @@ def digest(name):
     return h.hexdigest()
 
 
-def read_plan(name):
+def parse(text):
+    """Read JSON that has one meaning: no repeated keys, NaN or infinity."""
     def unique(pairs):
         result = {}
         for key, value in pairs:
             require(key not in result, f'duplicate key: {key}')
             result[key] = value
         return result
-    return json.loads(local(name).read_text(encoding='utf-8-sig'), object_pairs_hook=unique)
+    try:
+        value = json.loads(text, object_pairs_hook=unique)
+        json.dumps(value, indent=2, allow_nan=False)
+    except RecursionError:
+        raise ValueError('JSON is nested too deeply') from None
+    return value
+
+
+def read_plan(name):
+    return parse(local(name).read_text(encoding='utf-8-sig'))
 
 
 def ordered(tasks):
@@ -108,14 +118,15 @@ def validate(plan):
 
 # Words that report success without saying what was inspected.
 VERDICT_WORDS = frozenset("""0 a all and are as been check checked checker checks code command complete completed
-correct done error errors everything exit exited failed failures fine good great has is it lgtm looks no ok okay
-pass passed passes process result returned status succeeded success successful successfully suite test tested
-tests the this true valid verified verify was were with without works yes zero""".split())
+correct done error errors everything exit exitcode exited exits failed failures fine good great has is it lgtm looks no ok okay
+pass passed passes passing process ran rc result return returncode returned returns run status succeeded success
+successful successfully suite test tested tests the this true valid verified verify was were with without works yes
+zero""".split())
 
 
 def specific(text):
     """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
-    return bool(set(re.findall(r'\w+', text.casefold())) - VERDICT_WORDS)
+    return bool(set(re.findall(r'[^\W_]+', text.casefold())) - VERDICT_WORDS)
 
 
 def invalid(state, read=digest):
@@ -227,11 +238,12 @@ def change(state, op, args, read=digest):
     report = local(args[2])
     require(report.stat().st_size <= 1024*1024, 'oversize evidence')
     before = digest(args[2])
-    data = json.loads(report.read_text(encoding='utf-8-sig'))
+    data = parse(report.read_text(encoding='utf-8-sig'))
     require(isinstance(data, dict), 'evidence must be a JSON object')
     require(all(data.get(k) == v for k, v in dict(task=key, token=r['token'], sha256=r['sha256'],
                 check=spec['check'], verdict='PASS').items()), 'wrong evidence or failed check')
-    require(valid_id(data.get('checker')) and data['checker'] != r['worker'], 'separate checker required')
+    require(valid_id(data.get('checker')) and data['checker'].casefold() != r['worker'].casefold(),
+            'separate checker required')
     require(all(isinstance(data.get(k), str) and data[k].strip() for k in ('method','observed')), 'observations required')
     require(specific(data['observed']), 'observed must state what was seen, not only that it passed')
     require(before == digest(args[2]), 'proof changed')

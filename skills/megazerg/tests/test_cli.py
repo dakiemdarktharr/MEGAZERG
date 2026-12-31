@@ -154,7 +154,7 @@ class Cli(unittest.TestCase):
         binding, observations = 'wrong evidence', 'observations required'
         cases = ((dict(task='data'), binding), (dict(token='0'*24), binding), (dict(sha256='0'*64), binding),
                  (dict(check='another check'), binding), (dict(verdict='FAIL'), binding), (dict(verdict=True), binding),
-                 (dict(checker='author'), 'separate checker'), (dict(checker=''), 'separate checker'),
+                 (dict(checker='author'), 'separate checker'), (dict(checker='Author'), 'separate checker'), (dict(checker=''), 'separate checker'),
                  (dict(method=' '), observations), (dict(method=None), observations), (dict(observed=''), observations),
                  (dict(observed=' \n'), observations), (dict(observed=0), observations), (dict(observed=['id']), observations))
         with self.unchanged():
@@ -162,10 +162,25 @@ class Cli(unittest.TestCase):
                 with self.subTest(change=change):
                     self.blocked('verify', 'schema', token, self.proof('schema', token, sha, change), reason=reason)
 
+    def test_ambiguous_evidence(self):
+        token, sha = self.submit('schema', SCHEMA)
+        good = (self.dir / self.proof('schema', token, sha)).read_text(encoding='utf-8')
+        with self.unchanged():
+            for extra, reason in (('"verdict": "FAIL"', 'duplicate key: verdict'),
+                                  ('"observed": "the amount field is missing"', 'duplicate key: observed'),
+                                  ('"score": NaN', 'not JSON compliant'), ('"score": 1e999', 'not JSON compliant'),
+                                  ('"deep": ' + '['*100000 + ']'*100000, 'nested too deeply')):
+                with self.subTest(extra=extra[:40]):
+                    self.write('mixed.json', '{' + extra + ', ' + good[1:])
+                    self.blocked('verify', 'schema', token, 'mixed.json', reason=reason)
+        self.write('good.json', good)
+        self.cli('verify', 'schema', token, 'good.json')
+
     def test_success_prose_is_not_an_observation(self):
         token, sha = self.submit('schema', SCHEMA)
         cases = ('PASS', 'ok', 'exit 0', 'Checker exited with code 0.', 'All tests passed successfully!',
-                 'LGTM', 'Everything looks good', '...')
+                 'LGTM', 'Everything looks good', '...', 'exit_code=0', 'returncode: 0', 'rc=0', 'Return code 0',
+                 'All tests are passing', 'ALL_TESTS_PASSED', 'Ran successfully')
         with self.unchanged():
             for text in cases:
                 with self.subTest(observed=text):

@@ -56,7 +56,7 @@ python skills/megazerg/scripts/swarm.py verify schema CLAIM proof-1.json
 python skills/megazerg/scripts/swarm.py status
 ~~~
 
-A checker must have a distinct ID. The ledger verifies binding and file consistency. It rejects an observation made up only of success words or an exit status, such as `exit 0` or `all tests passed`. It cannot authenticate identities or determine whether a supplied observation is truthful. Retain unique proof files in the workspace. Repeat for each eligible task. Acceptance requires all tasks currently verified. Use a new output or fresh run if an artifact is intentionally replaced. Keep the ledger on a trusted local filesystem.
+A checker must have a distinct ID. The ledger verifies binding and file consistency. It rejects an observation made up only of success words or an exit status, such as `exit 0` or `all tests passed`, and a file that repeats a key. It cannot authenticate identities or determine whether a supplied observation is truthful. Retain unique proof files in the workspace. Repeat for each eligible task. Acceptance requires all tasks currently verified. Use a new output or fresh run if an artifact is intentionally replaced. Keep the ledger on a trusted local filesystem.
 
 ## Control and recovery
 

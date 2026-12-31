@@ -11,7 +11,7 @@ Write the acceptance question in the user's terms. List required artifacts, immu
 
 ## Plan contract
 
-Use [example.json](example.json) for a complete fork and join. Replace all domain details. Each plan is UTF-8 JSON.
+Use [example.json](example.json) for a complete fork and join. Replace all domain details. Each plan is UTF-8 JSON without repeated keys, NaN or infinity.
 
 | Field | Meaning |
 | --- | --- |

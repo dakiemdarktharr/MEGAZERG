@@ -6,6 +6,7 @@
     "test_check.Gate.test_printed_success_is_ignored",
     "test_check.Gate.test_skips",
     "test_check.Gate.test_zero_tests",
+    "test_cli.Cli.test_ambiguous_evidence",
     "test_cli.Cli.test_bad_evidence_fields",
     "test_cli.Cli.test_bad_evidence_files",
     "test_cli.Cli.test_selective_recovery",

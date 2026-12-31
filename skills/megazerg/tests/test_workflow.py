@@ -100,6 +100,10 @@ class Ledger(unittest.TestCase):
         Path('plan.json').write_text('{"tasks":{}, "tasks":{}}')
         with self.assertRaisesRegex(ValueError, 'duplicate key'):
             command('validate', 'plan.json')
+        for text, reason in (('{"goal": NaN}', 'not JSON compliant'), ('['*100000, 'nested too deeply')):
+            Path('plan.json').write_text(text)
+            with self.assertRaisesRegex(ValueError, reason):
+                command('validate', 'plan.json')
 
     def test_handoff(self):
         self.verify('schema')
