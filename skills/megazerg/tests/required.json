@@ -35,6 +35,8 @@
     "test_workflow.Ledger.test_symlink",
     "test_workflow.Ledger.test_template",
     "test_workflow.Ledger.test_trials",
+    "test_workflow.Ledger.test_trials_record_any_crash",
+    "test_workflow.Ledger.test_trials_resume_structured_candidates",
     "test_workflow.Ledger.test_unknown_task",
     "test_workflow.Ledger.test_workspace_alias"
   ],

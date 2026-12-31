@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -337,3 +338,32 @@ class Ledger(unittest.TestCase):
         self.assertEqual(history,list('ABCD'))
         self.assertEqual([json.loads(x)['decision'] for x in Path('log').read_text().splitlines()[1:]],
                          ['KEEP','DISCARD','DISCARD','CRASH'])
+
+    def test_trials_resume_structured_candidates(self):
+        grid = ((1, 'a'), (2, 'b'), (3, 'c'))
+        history = []
+        def evaluate(candidate):
+            history.append(candidate)
+            return {1: 90, 2: 70, 3: 80}[candidate[0]], True
+        self.assertEqual(trials.run('log', 100, grid[:2], evaluate), ((2, 'b'), 70))
+        self.assertEqual(trials.run('log', 100, grid, evaluate), ((2, 'b'), 70))
+        self.assertEqual(history, list(grid))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            trials.run('log', 100, grid[1:], evaluate)
+        with self.assertRaises(TypeError):
+            trials.run('unusable', 100, [{1}], evaluate)
+        self.assertEqual(history, list(grid))
+        self.assertFalse(Path('unusable').exists())
+
+    def test_trials_record_any_crash(self):
+        errors = [subprocess.CalledProcessError(1, 'bench'), subprocess.TimeoutExpired('bench', 1),
+                  AssertionError('wrong result'), AttributeError('missing')]
+        def evaluate(k):
+            raise errors[k]
+        self.assertEqual(trials.run('log', 100, list(range(4)), evaluate), ('baseline', 100))
+        self.assertEqual([json.loads(x)['decision'] for x in Path('log').read_text().splitlines()[1:]], ['CRASH']*4)
+        def stop(k):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            trials.run('stopped', 100, ['A'], stop)
+        self.assertEqual(len(Path('stopped').read_text().splitlines()), 1)
