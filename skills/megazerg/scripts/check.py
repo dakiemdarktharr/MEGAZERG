@@ -76,7 +76,8 @@ def require_body(case):
     """Fail a test that returns a coroutine or generator. unittest drops it and reports a pass."""
     name = getattr(case, '_testMethodName', None)
     method = getattr(case, name, None) if name else None
-    if method is None or isinstance(case, unittest.IsolatedAsyncioTestCase):
+    # An isolated class runs coroutine functions. It drops everything else like a plain class.
+    if method is None or isinstance(case, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
         return
 
     @functools.wraps(method)

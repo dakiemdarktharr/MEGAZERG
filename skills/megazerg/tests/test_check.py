@@ -103,6 +103,25 @@ class Gate(unittest.TestCase):
         counts = self.rejected(source, ['test_a', 'test_b', 'test_c', 'test_d', 'test_e'],
                                reason='test_a: failed .*test_b: failed .*test_c: failed .*test_d: failed$')
         self.assertEqual((counts['passed'], counts['failed']), (1, 4))
+        isolated = '''
+        import unittest
+        class I(unittest.IsolatedAsyncioTestCase):
+            def test_a(self): yield self.fail()
+            async def test_b(self): yield self.fail()
+            async def body(self): self.fail()
+            def test_c(self): return self.body()
+            async def test_d(self): self.fail()
+            async def test_e(self): pass
+        class T(unittest.TestCase):
+            def test_z(self): pass
+        '''
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(isolated))
+            Path(tmp, 'required.json').write_text(json.dumps(dict(
+                required=['test_sample.I.test_' + k for k in 'abcde'] + ['test_sample.T.test_z'])))
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp], capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, list(json.loads(p.stdout)['outcomes'].values())),
+                         (1, ['failed']*4 + ['passed']*2))
 
     def test_child_output_stays_out_of_the_receipt(self):
         noisy = '''
