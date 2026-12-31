@@ -2,10 +2,12 @@
 import hashlib
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 CHECK = Path(__file__).resolve().parents[1] / 'scripts/check.py'
@@ -90,6 +92,62 @@ class Gate(unittest.TestCase):
                 ''', ['test_a'])
                 self.assertEqual((p.returncode, receipt), (1, None))
                 self.assertIn('Blocked: a fixture stopped the run', p.stderr)
+
+    def test_early_end_is_not_a_pass(self):
+        ends = dict(exit_zero='os._exit(0)', exit_three='os._exit(3)', crash='os.abort()',
+                    kill="os.kill(os.getpid(), getattr(signal, 'SIGKILL', signal.SIGTERM))",
+                    at_exit='atexit.register(os._exit, 3)')
+        for name, end in ends.items():
+            with self.subTest(end=name):
+                p, receipt = self.check(f'''
+                    def test_a(self): pass
+                    def test_b(self):
+                        import atexit, os, signal
+                        print('{{"verdict": "PASS"}}', flush=True)
+                        {end}
+                ''', ['test_a', 'test_b'])
+                self.assertEqual((p.returncode, receipt), (1, None), p.stderr)
+                self.assertRegex(p.stderr, 'Blocked: the test process ended with exit code .* a complete result')
+
+    def test_interrupt_leaves_no_child(self):
+        # The driver raises the signal in the checking process only. The child does not get it.
+        driver = '''
+            import _thread, pathlib, sys, threading, time
+            sys.path.insert(0, sys.argv.pop(1))
+            number, beat = int(sys.argv.pop(1)), pathlib.Path(sys.argv.pop(1))
+            import check
+            def interrupt():
+                while not beat.exists():
+                    time.sleep(.05)
+                _thread.interrupt_main(number)
+            threading.Thread(target=interrupt, daemon=True).start()
+            sys.exit(check.main())
+        '''
+        stubborn = '''
+            import pathlib, time, unittest
+            class T(unittest.TestCase):
+                def test_a(self):
+                    beat = pathlib.Path(__file__).with_name('beat')
+                    end = time.time() + 40
+                    while time.time() < end:
+                        try:
+                            beat.write_text(str(time.time()))
+                            time.sleep(.05)
+                        except KeyboardInterrupt:
+                            pass
+        '''
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=number.name), tempfile.TemporaryDirectory() as tmp:
+                beat = Path(tmp, 'beat')
+                Path(tmp, 'test_sample.py').write_text(textwrap.dedent(stubborn))
+                Path(tmp, 'required.json').write_text('{"required": ["test_sample.T.test_a"]}')
+                p = subprocess.run([sys.executable, '-B', '-c', textwrap.dedent(driver), str(CHECK.parent),
+                                    str(int(number)), str(beat), '--suite', tmp], capture_output=True, text=True, timeout=35)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(p.stdout, '')
+                last = beat.read_text()
+                time.sleep(1)
+                self.assertEqual(beat.read_text(), last, 'the child is still running')
 
     def test_body_that_never_runs(self):
         source = '''
