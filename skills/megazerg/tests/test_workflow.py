@@ -2,6 +2,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,15 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 import swarm
 import trials
+
+
+def link_directory(name, target):
+    """Link a directory. Windows allows junctions without the symlink privilege."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(name))
+    else:
+        Path(name).symlink_to(target, target_is_directory=True)
 
 
 def command(op, *args):
@@ -138,6 +148,70 @@ class Ledger(unittest.TestCase):
             self.assertEqual(swarm.local('plan.json'), Path('plan.json'))
             with self.assertRaises(ValueError):
                 swarm.local('../plan.json')
+
+    def test_redirected_output_does_not_block_the_run(self):
+        self.plan['tasks']['schema']['output'] = 'out/schema.txt'
+        self.store()
+        command('steer', 'plan.json')
+        Path('out').mkdir()
+        token = command('claim', 'schema', 'writer')['records']['schema']['token']
+        Path('out/schema.txt').write_text('schema')
+        command('submit', 'schema', token)
+        Path('out').rename('kept')
+        with tempfile.TemporaryDirectory() as outside:
+            Path(outside, 'schema.txt').write_text('schema')
+            link_directory('out', outside)
+            try:
+                # The same bytes outside the workspace are not the submitted file.
+                self.assertEqual(command('status')['stale'], ['join', 'schema'])
+                with self.assertRaises(ValueError):
+                    command('packet', 'schema', token)
+                command('fail', 'schema', token, 'output redirected')
+                self.assertEqual(command('claim', 'data', 'writer')['records']['data']['status'], 'RUNNING')
+                self.assertEqual(command('cancel')['mode'], 'cancelled')
+            finally:
+                os.rmdir('out') if os.name == 'nt' else os.unlink('out')
+
+    def test_reading_does_not_wait_for_a_writer(self):
+        token = command('claim', 'schema', 'writer')['records']['schema']['token']
+        writer = sqlite3.connect('.swarm/demo.sqlite')
+        self.addCleanup(writer.close)
+        writer.execute('BEGIN IMMEDIATE')
+        self.assertEqual(command('status')['summary']['schema'], 'RUNNING')
+        self.assertEqual(command('packet', 'schema', token)['status'], 'RUNNING')
+
+    def test_each_file_is_hashed_once_per_command(self):
+        self.verify('schema')
+        self.verify('data')
+        with patch('swarm.digest', side_effect=swarm.digest) as digest:
+            token = command('claim', 'join', 'writer')['records']['join']['token']
+            self.assertEqual(sorted(c.args[0] for c in digest.call_args_list),
+                             ['data.json', 'data.txt', 'schema.json', 'schema.txt'])
+            Path('schema.txt').write_text('altered between commands')
+            self.assertEqual(command('status')['stale'], ['join', 'schema'])
+            with self.assertRaises(ValueError):
+                command('packet', 'join', token)
+
+    def test_order(self):
+        tasks = {k: dict(needs=list(needs)) for k, needs in dict(z='', d='bz', c='a', b='a', a='', e='dc').items()}
+        self.assertEqual(swarm.ordered(tasks), ['a', 'z', 'b', 'c', 'd', 'e'])
+        chain = {f't{i:04}': dict(output=f'{i}.txt', check='c', needs=[f't{i-1:04}'] if i else []) for i in range(3000)}
+        self.assertEqual(swarm.ordered(dict(reversed(chain.items()))), list(chain))
+        tasks['a']['needs'] = ['e']
+        with self.assertRaisesRegex(ValueError, 'cycle'):
+            swarm.ordered(tasks)
+
+    def test_overlapping_outputs(self):
+        for first, second, overlap in [('a', 'a/b', True), ('a/b', 'a', True), ('a/b/c', 'A', True), ('a/b', 'a/B', True),
+                                       ('a/b', 'a/bc', False), ('a.b', 'a/b', False), ('a', 'b/a', False)]:
+            with self.subTest(first=first, second=second):
+                self.plan['tasks']['schema']['output'] = first
+                self.plan['tasks']['data']['output'] = second
+                if overlap:
+                    with self.assertRaisesRegex(ValueError, 'overlapping'):
+                        swarm.validate(self.plan)
+                else:
+                    swarm.validate(self.plan)
 
     def test_steering(self):
         self.verify('data')

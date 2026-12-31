@@ -1,8 +1,10 @@
 """MEGAZERG. Local transactional dispatch ledger. Python 3.10+, stdlib only."""
 import argparse
+import contextlib
+import functools
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
@@ -50,35 +52,51 @@ def read_plan(name):
     return json.loads(local(name).read_text(encoding='utf-8-sig'), object_pairs_hook=unique)
 
 
-def validate(plan, *, integrated=True):
+def ordered(tasks):
+    """Dependency order in layers sorted by name, in time linear in tasks and dependencies."""
+    waiting = {k: len(spec['needs']) for k, spec in tasks.items()}
+    consumers = {k: [] for k in tasks}
+    for k, spec in tasks.items():
+        for need in spec['needs']:
+            consumers[need].append(k)
+    order = []
+    layer = [k for k, count in waiting.items() if not count]
+    while layer:
+        order += sorted(layer)
+        freed = []
+        for consumer in (c for k in layer for c in consumers[k]):
+            waiting[consumer] -= 1
+            if not waiting[consumer]:
+                freed.append(consumer)
+        layer = freed
+    require(len(order) == len(tasks), 'dependency cycle')
+    return order
+
+
+def validate(plan):
     require(isinstance(plan, dict) and isinstance(plan.get('goal'), str) and plan['goal'].strip(), 'goal')
     tasks = plan.get('tasks')
     require(isinstance(tasks, dict) and tasks, 'tasks')
     for key in ('workers', 'attempts', 'minutes'):
         require(type(plan.get(key)) is int and 0 < plan[key] <= 100000, key)
     paths = set()
-    remaining = {}
+    folders = set()
     for name, spec in tasks.items():
         require(valid_id(name) and isinstance(spec, dict), 'task')
         require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
         out = local(spec['output']).as_posix().casefold()
         require(not out.startswith('.swarm/') and out != '.swarm', 'state output')
-        require(all(not ((out+'/').startswith(q+'/') or (q+'/').startswith(out+'/')) for q in paths), 'overlapping outputs')
+        parents = {q.as_posix() for q in PurePosixPath(out).parents}
+        require(out not in paths and out not in folders and paths.isdisjoint(parents), 'overlapping outputs')
         paths.add(out)
+        folders |= parents
         needs = spec.get('needs')
         require(isinstance(needs, list) and all(valid_id(k) and k in tasks for k in needs), 'bad dependency')
         require(valid_id(spec.get('lane', 'free')), 'lane')
         require(len(set(needs)) == len(needs), 'duplicate dependency')
-        remaining[name] = set(needs)
-    order = []
-    while remaining:
-        ready = sorted(k for k, deps in remaining.items() if deps <= set(order))
-        require(ready, 'dependency cycle')
-        for k in ready:
-            order.append(k)
-            del remaining[k]
+    order = ordered(tasks)
     sinks = set(tasks).difference(*(spec['needs'] for spec in tasks.values()))
-    require(not integrated or len(sinks) == 1, 'connect all branches to one final task: ' + ', '.join(sorted(sinks)))
+    require(len(sinks) == 1, 'connect all branches to one final task: ' + ', '.join(sorted(sinks)))
     return order
 
 
@@ -94,30 +112,31 @@ def specific(text):
     return bool(set(re.findall(r'\w+', text.casefold())) - VERDICT_WORDS)
 
 
-def invalid(state):
+def invalid(state, read=digest):
     """Return stale nodes and all their consumers, preserving historical records."""
     bad = set()
-    # Older checkpoints can have multiple terminal tasks. Keep them inspectable.
-    for key in validate(state['plan'], integrated=False):
+    # The plan was validated by init or steer. Checking its paths again here would
+    # block every command, cancel included, once one output path turned bad.
+    for key in ordered(state['plan']['tasks']):
         r = state['records'][key]
         if bad.intersection(state['plan']['tasks'][key]['needs']):
             bad.add(key)
         if r['status'] not in ('VERIFIED', 'VERIFYING'):
             continue
         try:
-            if digest(state['plan']['tasks'][key]['output']) != r['sha256']:
+            if read(state['plan']['tasks'][key]['output']) != r['sha256']:
                 bad.add(key)
-            if r['status'] == 'VERIFIED' and digest(r['proof']) != r['proof_hash']:
+            if r['status'] == 'VERIFIED' and read(r['proof']) != r['proof_hash']:
                 bad.add(key)
         except (ValueError, OSError):
             bad.add(key)
     return bad
 
 
-def view(state):
+def view(state, read=digest):
     plan = state['plan']
     records = state['records']
-    bad = invalid(state)
+    bad = invalid(state, read)
     busy = [r for r in records.values() if r['status'] in ('RUNNING', 'VERIFYING')]
     eligible = []
     for key, spec in plan['tasks'].items():
@@ -144,7 +163,7 @@ def pending(attempts=0):
     return {'status': 'PENDING', 'attempts': attempts}
 
 
-def change(state, op, args):
+def change(state, op, args, read=digest):
     if op == 'init':
         require(not state, 'existing run')
         plan = read_plan(args[0])
@@ -174,7 +193,7 @@ def change(state, op, args):
         state.update(version=state['version']+1, plan=new, records=new_records)
         return
     if op == 'repair':
-        bad = invalid(state)
+        bad = invalid(state, read)
         for k in bad:
             r = records[k]
             require(r['status'] not in ('RUNNING', 'VERIFYING'), 'reconcile claims first')
@@ -183,7 +202,7 @@ def change(state, op, args):
     key = args[0]
     r, spec = records[key], plan['tasks'][key]
     if op == 'claim':
-        require(key in view(state)['ready'] and r['attempts'] < plan['attempts'], 'not eligible')
+        require(key in view(state, read)['ready'] and r['attempts'] < plan['attempts'], 'not eligible')
         require(valid_id(args[1]), 'worker ID')
         records[key] = r = pending(r['attempts'])
         r.update(status='RUNNING', token=secrets.token_hex(12), worker=args[1], started=time.time(),
@@ -193,10 +212,10 @@ def change(state, op, args):
     if op == 'fail':
         r.update(status='FAILED' if r['attempts'] >= plan['attempts'] else 'PENDING', reason=args[2], ended=time.time())
         return
-    require(key not in invalid(state), 'stale dependencies or artifact')
+    require(key not in invalid(state, read), 'stale dependencies or artifact')
     if op == 'submit':
         require(r['status'] == 'RUNNING', 'already submitted')
-        r.update(status='VERIFYING', sha256=digest(spec['output']))
+        r.update(status='VERIFYING', sha256=read(spec['output']))
         return
     require(op == 'verify' and r['status'] == 'VERIFYING', 'submit first')
     report = local(args[2])
@@ -242,23 +261,24 @@ def execute(run, op, args):
                 ignore.write('*\n')
     else:
         require(path.is_file(), 'no such run')
-    db = sqlite3.connect(path, timeout=10)
-    try:
-        with db:
+    reading = op in ('status', 'packet')
+    # A command can check the same output several times. Hash each file once.
+    read = functools.lru_cache(maxsize=None)(digest)
+    with contextlib.closing(sqlite3.connect(path, timeout=10)) as db, db:
+        if not reading:
             db.execute('BEGIN IMMEDIATE')
-            if op == 'init':
-                db.execute('CREATE TABLE IF NOT EXISTS events(t REAL, action TEXT, snapshot TEXT)')
-            row = db.execute('SELECT snapshot FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
-            state = json.loads(row[0]) if row else {}
-            if op == 'packet':
-                require(state, 'absent run')
-                return packet(state, *args)
-            if op != 'status':
-                change(state, op, args)
-                db.execute('INSERT INTO events VALUES (?,?,?)', (time.time(), op, json.dumps(state)))
-            return view(state)
-    finally:
-        db.close()
+        if op == 'init':
+            db.execute('CREATE TABLE IF NOT EXISTS events(t REAL, action TEXT, snapshot TEXT)')
+        row = db.execute('SELECT snapshot FROM events ORDER BY rowid DESC LIMIT 1').fetchone()
+        state = json.loads(row[0]) if row else {}
+        if not reading:
+            change(state, op, args, read)
+            db.execute('INSERT INTO events VALUES (?,?,?)', (time.time(), op, json.dumps(state)))
+    # Hash files for the reply after the lock is released.
+    if op == 'packet':
+        require(state, 'absent run')
+        return packet(state, *args)
+    return view(state, read)
 
 
 def main():
