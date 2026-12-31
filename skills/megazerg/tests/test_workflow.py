@@ -280,11 +280,11 @@ class Ledger(unittest.TestCase):
         read = swarm.digest
         def locked(name):
             if name == 'schema.txt':
-                raise PermissionError(13, 'Permission denied', name)
+                raise PermissionError(13, 'Permission denied')
             return read(name)
         with patch('swarm.digest', side_effect=locked):
             self.assertEqual(command('status')['stale'], ['join', 'schema'])
-            with self.assertRaisesRegex(PermissionError, 'schema.txt'):
+            with self.assertRaisesRegex(ValueError, 'cannot read schema.txt'):
                 command('repair')
         after = command('status')
         self.assertEqual((after['records'], after['stale'], after['ready']), (before, [], ['join']))

@@ -13,6 +13,7 @@
     "test_cli.Cli.test_ambiguous_evidence",
     "test_cli.Cli.test_bad_evidence_fields",
     "test_cli.Cli.test_bad_evidence_files",
+    "test_cli.Cli.test_numbers_can_be_observations",
     "test_cli.Cli.test_selective_recovery",
     "test_cli.Cli.test_success_prose_is_not_an_observation",
     "test_workflow.Ledger.test_concurrent_claim",

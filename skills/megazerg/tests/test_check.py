@@ -92,8 +92,17 @@ class Gate(unittest.TestCase):
                 self.assertIn('Blocked: a fixture stopped the run', p.stderr)
 
     def test_body_that_never_runs(self):
-        self.rejected('async def test_a(self): self.fail()\ndef test_b(self): yield self.fail()\ndef test_c(self): pass',
-                      ['test_a', 'test_b', 'test_c'], reason='never runs: test_sample.T.test_a, test_sample.T.test_b$')
+        source = '''
+            async def test_a(self): self.fail()
+            def test_b(self): yield self.fail()
+            async def body(self): self.fail()
+            def test_c(self): return self.body()
+            async def test_d(self): yield self.fail()
+            def test_e(self): pass
+        '''
+        counts = self.rejected(source, ['test_a', 'test_b', 'test_c', 'test_d', 'test_e'],
+                               reason='test_a: failed .*test_b: failed .*test_c: failed .*test_d: failed$')
+        self.assertEqual((counts['passed'], counts['failed']), (1, 4))
 
     def test_child_output_stays_out_of_the_receipt(self):
         noisy = '''

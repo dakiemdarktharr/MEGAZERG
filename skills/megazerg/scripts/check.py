@@ -6,6 +6,7 @@ IDs with tests/required.json and exits nonzero unless each one passed. The recei
 covers this skill's own test suite. It is not a ledger proof for a task.
 """
 import argparse
+import functools
 import hashlib
 import inspect
 import json
@@ -71,11 +72,22 @@ def cases(suite):
             yield item
 
 
-def body_never_runs(case):
-    """unittest calls these methods, drops the coroutine or generator and reports a pass."""
-    method = getattr(case, getattr(case, '_testMethodName', ''), None)
-    return (inspect.isgeneratorfunction(method) or inspect.isasyncgenfunction(method)
-            or inspect.iscoroutinefunction(method) and not isinstance(case, unittest.IsolatedAsyncioTestCase))
+def require_body(case):
+    """Fail a test that returns a coroutine or generator. unittest drops it and reports a pass."""
+    name = getattr(case, '_testMethodName', None)
+    method = getattr(case, name, None) if name else None
+    if method is None or isinstance(case, unittest.IsolatedAsyncioTestCase):
+        return
+
+    @functools.wraps(method)
+    def called(*args, **kwargs):
+        result = method(*args, **kwargs)
+        if inspect.isawaitable(result) or inspect.isgenerator(result) or inspect.isasyncgen(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            raise case.failureException('the test returned a coroutine or generator, so its body never ran')
+        return result
+    setattr(case, name, called)
 
 
 def declared(path):
@@ -144,7 +156,8 @@ def run(suite, manifest, no_skips=False):
     try:
         tests = unittest.TestLoader().discover(str(suite))
         discovered = [case.id() for case in cases(tests)]
-        idle = sorted(case.id() for case in cases(tests) if body_never_runs(case))
+        for case in cases(tests):
+            require_body(case)
         result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
     except SystemExit as e:
         # unittest lets this through from module and class fixtures, even after a failure.
@@ -156,8 +169,6 @@ def run(suite, manifest, no_skips=False):
         os.dup2(descriptor, 1)
         os.close(descriptor)
     counts, problems = judge(required, may_skip, discovered, result.seen, no_skips)
-    if idle:
-        problems.append('async or generator tests whose body never runs: ' + ', '.join(idle))
     if not result.wasSuccessful() and not problems:
         problems.append('unittest reported failure')
     if fingerprint(*roots) != before:

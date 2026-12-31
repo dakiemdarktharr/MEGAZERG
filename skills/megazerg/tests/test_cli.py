@@ -176,12 +176,21 @@ class Cli(unittest.TestCase):
         self.write('good.json', good)
         self.cli('verify', 'schema', token, 'good.json')
 
+    def test_numbers_can_be_observations(self):
+        token, sha = self.submit('schema', SCHEMA)
+        self.cli('verify', 'schema', token, self.proof('schema', token, sha, dict(observed='Returned status code 404')))
+        sys.path.insert(0, str(SWARM.parent))
+        import swarm
+        for text in ('8', 'Total is 8', 'HTTP status 200', 'Error code 42', '42 rows, exit code 0'):
+            with self.subTest(observed=text):
+                self.assertTrue(swarm.specific(text))
+
     def test_success_prose_is_not_an_observation(self):
         token, sha = self.submit('schema', SCHEMA)
         cases = ('PASS', 'ok', 'exit 0', 'Checker exited with code 0.', 'All tests passed successfully!',
                  'LGTM', 'Everything looks good', '...', 'exit_code=0', 'returncode: 0', 'rc=0', 'Return code 0',
                  'All tests are passing', 'ALL_TESTS_PASSED', 'Ran successfully', 'Exit status 1',
-                 'exit code 0x0', 'All unit tests passed')
+                 'exit code 0x0', 'All unit tests passed', 'Process returned 1', 'Exit code 1 (failure)')
         with self.unchanged():
             for text in cases:
                 with self.subTest(observed=text):

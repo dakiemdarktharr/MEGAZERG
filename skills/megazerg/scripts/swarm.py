@@ -121,25 +121,26 @@ def validate(plan):
 
 # Words that report success without saying what was inspected.
 VERDICT_WORDS = frozenset("""0 a all and are as been check checked checker checks code command complete completed
-correct done error errors everything exit exitcode exited exits failed failures fine good great has is it lgtm looks no ok okay
+correct done error errors everything exit exitcode exited exits failed failure failures fine good great has is it lgtm looks no ok okay
 pass passed passes passing problem problems process ran rc result return returncode returned returns run status succeeded success
 successful successfully suite test tested tests the this true unit valid verified verify was were with without
 works yes zero""".split())
-EXIT_WORDS = frozenset('code exit exitcode exited exits rc returncode'.split())
+# An exit status. Other codes, such as an HTTP status, can be the thing under test.
+EXIT_STATUS = re.compile(r'\b(exit|exited|exits|exitcode|returncode|rc|return code|returned code|(process|command) returned)\b')
 
 
 def specific(text):
     """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
-    words = set(re.findall(r'[^\W_]+', text.casefold()))
-    if words & EXIT_WORDS:
-        words = {w for w in words if not re.fullmatch(r'\d+|0x[0-9a-f]+', w)}
-    return bool(words - VERDICT_WORDS)
+    words = re.findall(r'[^\W_]+', text.casefold())
+    if EXIT_STATUS.search(' '.join(words)):
+        words = [w for w in words if not re.fullmatch(r'\d+|0x[0-9a-f]+', w)]
+    return not VERDICT_WORDS.issuperset(words)
 
 
 def invalid(state, read=digest, *, strict=False):
     """Return stale nodes and all their consumers, preserving historical records.
 
-    A file that cannot be opened is not current. It may still be unchanged, so strict raises instead.
+    A file that cannot be read is not current. It may still be unchanged, so strict raises instead.
     """
     bad = set()
     # The plan was validated by init or steer. Checking its paths again here would
@@ -150,15 +151,18 @@ def invalid(state, read=digest, *, strict=False):
             bad.add(key)
         if r['status'] not in ('VERIFIED', 'VERIFYING'):
             continue
-        try:
-            if read(state['plan']['tasks'][key]['output']) != r['sha256']:
+        files = [(state['plan']['tasks'][key]['output'], r['sha256'])]
+        if r['status'] == 'VERIFIED':
+            files.append((r['proof'], r['proof_hash']))
+        for name, expected in files:
+            try:
+                if read(name) != expected:
+                    bad.add(key)
+            except (ValueError, FileNotFoundError):
                 bad.add(key)
-            if r['status'] == 'VERIFIED' and read(r['proof']) != r['proof_hash']:
+            except OSError as e:
+                require(not strict, f'cannot read {name}: {e}')
                 bad.add(key)
-        except (ValueError, OSError) as e:
-            if strict and isinstance(e, PermissionError):
-                raise
-            bad.add(key)
     return bad
 
 
