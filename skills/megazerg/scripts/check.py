@@ -8,6 +8,7 @@ covers this skill's own test suite. It is not a ledger proof for a task.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -87,10 +88,11 @@ def fingerprint(*roots):
     """Bind the receipt to the bytes of the code and tests that were present."""
     h = hashlib.sha256()
     for root in roots:
-        for p in sorted(root.rglob('*')):
-            if p.is_file() and '__pycache__' not in p.parts:
-                h.update(f'{p.relative_to(root).as_posix()}\0'.encode())
-                h.update(hashlib.sha256(p.read_bytes()).digest())
+        # Path objects sort differently on Windows. Plain names give one order everywhere.
+        for name in sorted(p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()):
+            if '__pycache__' not in name.split('/'):
+                h.update(f'{name}\0'.encode())
+                h.update(hashlib.sha256((root / name).read_bytes()).digest())
     return h.hexdigest()
 
 
@@ -126,14 +128,19 @@ def run(suite, manifest, no_skips=False):
     required, may_skip = declared(manifest)
     roots = [suite] if suite != SKILL / 'tests' else [SKILL]
     before = fingerprint(*roots)
-    # Test output belongs on stderr. Stdout carries only the receipt.
+    # Test output belongs on stderr. Stdout carries only the receipt. Redirect the file
+    # descriptor too, because processes started by a test inherit it.
     stdout, sys.stdout = sys.stdout, sys.stderr
+    descriptor = os.dup(1)
+    os.dup2(2, 1)
     try:
         tests = unittest.TestLoader().discover(str(suite))
         discovered = list(ids(tests))
         result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
     finally:
         sys.stdout = stdout
+        os.dup2(descriptor, 1)
+        os.close(descriptor)
     counts, problems = judge(required, may_skip, discovered, result.seen, no_skips)
     if not result.wasSuccessful() and not problems:
         problems.append('unittest reported failure')

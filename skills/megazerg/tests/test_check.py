@@ -1,4 +1,5 @@
 """Run the check entry point as a process against small synthetic suites."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -8,6 +9,8 @@ import textwrap
 import unittest
 
 CHECK = Path(__file__).resolve().parents[1] / 'scripts/check.py'
+sys.path.insert(0, str(CHECK.parent))
+import check
 
 
 class Gate(unittest.TestCase):
@@ -75,6 +78,28 @@ class Gate(unittest.TestCase):
                 self.skipTest('nothing checked')
         '''
         self.assertEqual(self.rejected(fake, ['test_a'], reason='no effective passes')['passed'], 0)
+
+    def test_child_output_stays_out_of_the_receipt(self):
+        noisy = '''
+            def test_a(self):
+                import os, subprocess, sys
+                os.write(1, b'{"verdict": "PASS"}')
+                subprocess.run([sys.executable, '-c', 'print("child output")'], check=True)
+        '''
+        p, receipt = self.check(noisy, ['test_a'])
+        self.assertEqual((p.returncode, receipt['verdict']), (0, 'PASS'))
+        self.assertIn('child output', p.stderr)
+
+    def test_fingerprint_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = hashlib.sha256()
+            for name in ('B.txt', 'a/C.txt', 'a/b.txt'):
+                (Path(tmp) / name).parent.mkdir(exist_ok=True)
+                (Path(tmp) / name).write_bytes(name.encode())
+                expected.update(name.encode() + b'\0' + hashlib.sha256(name.encode()).digest())
+            (Path(tmp) / '__pycache__').mkdir()
+            (Path(tmp) / '__pycache__/x.pyc').write_bytes(b'x')
+            self.assertEqual(check.fingerprint(Path(tmp)), expected.hexdigest())
 
 
 if __name__ == '__main__':
