@@ -79,16 +79,34 @@ class Gate(unittest.TestCase):
         '''
         self.assertEqual(self.rejected(fake, ['test_a'], reason='no effective passes')['passed'], 0)
 
+    def test_fixture_exit_is_not_a_pass(self):
+        for fixture in ('setUpClass', 'tearDownClass'):
+            with self.subTest(fixture=fixture):
+                p, receipt = self.check(f'''
+                    @classmethod
+                    def {fixture}(cls):
+                        raise SystemExit(0)
+                    def test_a(self): self.fail()
+                ''', ['test_a'])
+                self.assertEqual((p.returncode, receipt), (1, None))
+                self.assertIn('Blocked: a fixture stopped the run', p.stderr)
+
+    def test_body_that_never_runs(self):
+        self.rejected('async def test_a(self): self.fail()\ndef test_b(self): yield self.fail()\ndef test_c(self): pass',
+                      ['test_a', 'test_b', 'test_c'], reason='never runs: test_sample.T.test_a, test_sample.T.test_b$')
+
     def test_child_output_stays_out_of_the_receipt(self):
         noisy = '''
             def test_a(self):
                 import os, subprocess, sys
                 os.write(1, b'{"verdict": "PASS"}')
+                print('late output', file=sys.__stdout__)
                 subprocess.run([sys.executable, '-c', 'print("child output")'], check=True)
         '''
         p, receipt = self.check(noisy, ['test_a'])
         self.assertEqual((p.returncode, receipt['verdict']), (0, 'PASS'))
         self.assertIn('child output', p.stderr)
+        self.assertIn('late output', p.stderr)
 
     def test_fingerprint_order(self):
         with tempfile.TemporaryDirectory() as tmp:

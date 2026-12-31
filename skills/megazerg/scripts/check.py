@@ -7,6 +7,7 @@ covers this skill's own test suite. It is not a ledger proof for a task.
 """
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -62,12 +63,19 @@ class Outcomes(unittest.TextTestResult):
             self.note(test, 'error')
 
 
-def ids(suite):
+def cases(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):
-            yield from ids(item)
+            yield from cases(item)
         else:
-            yield item.id()
+            yield item
+
+
+def body_never_runs(case):
+    """unittest calls these methods, drops the coroutine or generator and reports a pass."""
+    method = getattr(case, getattr(case, '_testMethodName', ''), None)
+    return (inspect.isgeneratorfunction(method) or inspect.isasyncgenfunction(method)
+            or inspect.iscoroutinefunction(method) and not isinstance(case, unittest.IsolatedAsyncioTestCase))
 
 
 def declared(path):
@@ -135,13 +143,21 @@ def run(suite, manifest, no_skips=False):
     os.dup2(2, 1)
     try:
         tests = unittest.TestLoader().discover(str(suite))
-        discovered = list(ids(tests))
+        discovered = [case.id() for case in cases(tests)]
+        idle = sorted(case.id() for case in cases(tests) if body_never_runs(case))
         result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
+    except SystemExit as e:
+        # unittest lets this through from module and class fixtures, even after a failure.
+        raise ValueError(f'a fixture stopped the run with SystemExit({e.code})') from None
     finally:
+        # A test can print to sys.__stdout__. Flush that text before stdout is restored.
+        stdout.flush()
         sys.stdout = stdout
         os.dup2(descriptor, 1)
         os.close(descriptor)
     counts, problems = judge(required, may_skip, discovered, result.seen, no_skips)
+    if idle:
+        problems.append('async or generator tests whose body never runs: ' + ', '.join(idle))
     if not result.wasSuccessful() and not problems:
         problems.append('unittest reported failure')
     if fingerprint(*roots) != before:
