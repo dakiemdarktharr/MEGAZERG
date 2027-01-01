@@ -86,6 +86,59 @@ class Gate(unittest.TestCase):
         self.assertEqual(receipt['outcomes'], {'test_sample.T.test_case': 'failed',
                                                'test_sample.T.test_other': 'error'})
 
+    def test_repeated_id_requires_each_run(self):
+        source = """
+            import unittest
+            class T(unittest.TestCase):
+                def test_number(self):
+                    if self.number == 'skip': self.skipTest('later')
+                    self.assertNotEqual(self.number, -1)
+                def run(self, result=None):
+                    if self.number == 'silent':
+                        result.startTest(self)
+                        result.stopTest(self)
+                        return result
+                    result = super().run(result)
+                    if self.number == 'stop': result.stop()
+                    return result
+
+            def load_tests(loader, tests, pattern):
+                suite = unittest.TestSuite()
+                for n in NUMBERS:
+                    case = T('test_number')
+                    case.number = n
+                    suite.addTest(case)
+                return suite
+        """
+        key = 'test_sample.T.test_number'
+        for numbers, verdict, outcome, executed in (
+            (['stop', -1], 'FAIL', 'passed', 1),
+            ([1, 'stop', 2], 'FAIL', 'passed', 2),
+            ([1, 'silent'], 'FAIL', 'error', 2),
+            ([1, -1], 'FAIL', 'failed', 2),
+            ([-1, 1], 'FAIL', 'failed', 2),
+            ([1, 'skip'], 'FAIL', 'skipped', 1),
+            ([1, 'stop'], 'PASS', 'passed', 2),
+            ([1, 2], 'PASS', 'passed', 2),
+        ):
+            with self.subTest(numbers=numbers), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source).replace('NUMBERS', repr(numbers)))
+                Path(tmp, 'required.json').write_text(json.dumps(dict(required=[key])))
+                p = subprocess.run([sys.executable, '-I', '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                                   capture_output=True, text=True, timeout=60)
+                receipt = json.loads(p.stdout)
+                self.assertEqual(p.returncode, int(verdict == 'FAIL'), p.stderr)
+                self.assertEqual(receipt['verdict'], verdict)
+                self.assertEqual(receipt['outcomes'], {key: outcome})
+                counts = receipt['counts']
+                pending = len(numbers) - executed - numbers.count('skip')
+                self.assertEqual((counts['discovered'], counts['executed'], counts['not_run']),
+                                 (len(numbers), executed, pending))
+                self.assertEqual(counts['skipped'], numbers.count('skip'))
+                self.assertEqual(counts['passed'], executed - numbers[:executed].count(-1) - numbers.count('silent'))
+                if pending:
+                    self.assertIn(key, ' '.join(receipt['problems']))
+
     def test_zero_tests(self):
         self.assertEqual(self.rejected(None, ['test_a'], reason='no tests discovered')['discovered'], 0)
         p, receipt = self.check('def test_a(self): pass', [])

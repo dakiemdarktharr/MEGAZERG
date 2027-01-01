@@ -11,6 +11,7 @@ complete result from a child that ended normally. Tests run with the user's
 permissions and must be trusted. Process supervision is not a sandbox.
 """
 import argparse
+from collections import Counter
 import contextlib
 import functools
 import hashlib
@@ -38,10 +39,17 @@ class Outcomes(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.seen = {}
+        self.completed = []
+        self.current = None
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.current = None
 
     def note(self, test, outcome):
         # A regular TestCase can itself define a method named test_case.
         key = test.test_case.id() if isinstance(test, unittest.case._SubTest) else test.id()
+        self.current = max(self.current or outcome, outcome, key=RANK.index)
         self.seen[key] = max(self.seen.get(key, outcome), outcome, key=RANK.index)
 
     def addSuccess(self, test):
@@ -75,8 +83,9 @@ class Outcomes(unittest.TextTestResult):
 
     def stopTest(self, test):
         super().stopTest(test)
-        if test.id() not in self.seen:
+        if self.current is None:
             self.note(test, 'error')
+        self.completed.append((test.id(), self.current))
 
 
 def cases(suite):
@@ -233,15 +242,26 @@ def fingerprint(*roots):
     return h.hexdigest()
 
 
-def judge(required, may_skip, discovered, seen, no_skips=False):
+def judge(required, may_skip, discovered, seen, no_skips=False, *, completed=None):
     """Return the receipt fields and every reason the run is not acceptable."""
     problems = []
-    count = {k: sum(v == k for v in seen.values()) for k in RANK}
+    # Keep the worst outcome per ID for the manifest, but account for each
+    # occurrence separately so an earlier pass cannot hide a missing run.
+    expected = Counter(discovered)
+    if completed is None:
+        completed = [(k, v) for k, v in seen.items() if k in expected]
+    finished = Counter(k for k, _ in completed)
+    pending = expected - finished
+    for k in sorted(pending):
+        if k in seen:
+            problems.append(f'{k}: completed {finished[k]} of {expected[k]} cases')
+    count = Counter(outcome for _, outcome in completed)
+    count.update(v for k, v in seen.items() if k not in expected)
     missing = sorted(set(required) - set(discovered))
     unlisted = sorted((set(discovered) | set(seen)) - set(required))
     if not discovered:
         problems.append('no tests discovered')
-    elif not count['passed']:
+    elif 'passed' not in seen.values():
         problems.append('no effective passes')
     if missing:
         problems.append('required tests not discovered: ' + ', '.join(missing))
@@ -255,11 +275,11 @@ def judge(required, may_skip, discovered, seen, no_skips=False):
             continue
         problems.append(f'{k}: {outcome}')
     # Fixture errors stay visible in outcomes but are not executions of discovered tests.
-    executed = sum(seen[k] != 'skipped' for k in set(discovered).intersection(seen))
-    counts = dict(required=len(required), discovered=len(set(discovered)),
+    executed = sum(outcome != 'skipped' for _, outcome in completed)
+    counts = dict(required=len(required), discovered=len(discovered),
                   executed=executed, passed=count['passed'], failed=count['failed'],
                   errors=count['error'], skipped=count['skipped'], expected_failures=count['expected_failure'],
-                  not_run=len(set(discovered) - set(seen)))
+                  not_run=sum(pending.values()))
     return counts, problems
 
 
@@ -326,7 +346,8 @@ def execute(suite, result_file):
     except SystemExit as e:
         # unittest lets this through from module and class fixtures, even after a failure.
         raise ValueError(f'a fixture stopped the run with SystemExit({e.code})') from None
-    json.dump(dict(discovered=discovered, seen=result.seen, successful=result.wasSuccessful()), result_file)
+    json.dump(dict(discovered=discovered, seen=result.seen, completed=result.completed,
+                   successful=result.wasSuccessful()), result_file)
 
 
 def wait(child, seconds, received, most):
@@ -390,7 +411,7 @@ def run(suite, manifest, no_skips=False):
     required, may_skip = parse_manifest(manifest_bytes)
     result = supervise(suite)
     discovered, seen = result['discovered'], result['seen']
-    counts, problems = judge(required, may_skip, discovered, seen, no_skips)
+    counts, problems = judge(required, may_skip, discovered, seen, no_skips, completed=result['completed'])
     if not result['successful'] and not problems:
         problems.append('unittest reported failure')
     if fingerprint(*roots) != before or manifest.read_bytes() != manifest_bytes:

@@ -19,11 +19,16 @@ def metric(value):
 
 def candidate_types(value):
     """Record the distinctions lost by JSON arrays and object keys."""
-    if isinstance(value, (list, tuple)):
+    if type(value) in (list, tuple):
         return [type(value).__name__, [candidate_types(item) for item in value]]
-    if isinstance(value, dict):
+    if type(value) is dict:
         # Encoding the key itself keeps the integer 1 distinct from the string "1".
+        for key in value:
+            candidate_types(key)
         return {json.dumps(key): candidate_types(item) for key, item in value.items()}
+    # JSON silently converts subclasses such as IntEnum into their base types.
+    if value is not None and type(value) not in (str, int, float, bool):
+        raise TypeError('unsupported candidate type')
     return None
 
 
@@ -56,6 +61,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     candidates = list(candidates)
     # Check JSON compatibility before measuring any candidate.
     logged = json.loads(json.dumps(candidates, allow_nan=False), object_pairs_hook=unique)
+    types = [candidate_types(c) for c in candidates]
     path = Path(log)
     initial = {'baseline': baseline, 'budget': budget, 'improvement': improvement}
     if not path.exists():
@@ -75,11 +81,11 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
             or text([x['candidate'] for x in rows]) != text(logged[:len(rows)])):
         raise ValueError('changed baseline, budget or candidates')
     best = ('baseline', baseline)
-    for candidate, row in zip(candidates, rows):
+    for candidate, kind, row in zip(candidates, types, rows):
         if 'types' not in row:
             if ambiguous_legacy(row['candidate']):
                 raise ValueError('ambiguous candidate types in legacy trial history')
-        elif row['types'] != candidate_types(candidate):
+        elif row['types'] != kind:
             raise ValueError('changed candidate types')
         decision, value = row.get('decision'), row.get('value')
         if decision == 'CRASH' and 'value' in row and value is None:
@@ -90,7 +96,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
             if not improves(value, best[1]):
                 raise ValueError('recorded gain below threshold')
             best = candidate, value
-    for candidate, entry in list(zip(candidates, logged))[len(rows):budget]:
+    for candidate, entry, kind in list(zip(candidates, logged, types))[len(rows):budget]:
         try:
             # The callback may change its argument. The log and the result keep the original.
             value, valid = measure(copy.deepcopy(candidate))
@@ -103,7 +109,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
         except (Exception, SystemExit):
             decision, value = 'CRASH', None
         with path.open('a') as f:
-            row = dict(candidate=entry, types=candidate_types(candidate), decision=decision, value=value)
+            row = dict(candidate=entry, types=kind, decision=decision, value=value)
             f.write(separator + json.dumps(row)+'\n')
         separator = ''
     return best

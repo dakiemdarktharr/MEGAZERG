@@ -28,4 +28,6 @@ with TemporaryDirectory() as out:
     print(run(Path(out)/'ledger.jsonl', 100, list(cases), cases.get, budget=4))
 ~~~
 
+Use built-in Python values for candidates and their nested contents. The trial log supports JSON scalars, lists, tuples and dictionaries with JSON-compatible keys. Subclasses such as IntEnum and OrderedDict lose their type in JSON and are rejected before measurement. If an older log used such types, start a fresh log with plain values.
+
 The baseline must already pass the fixed evaluator. A serial callback returns a positive metric and correctness boolean. The demonstration minimizes latency, requires 5 percent improvement over the incumbent, and counts invalid or crashed attempts. Preserve the evaluator and candidate order across recovery. Resume only deterministic local evaluations with negligible side effects. The helper does not enforce a process timeout, provide training infrastructure or dispatch jobs. Unknown outcomes require manual reconciliation.

@@ -215,8 +215,10 @@ EXIT_STATUS = re.compile(
 
 def specific(text):
     """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
-    words = re.findall(r'[^\W_]+', text.casefold())
-    # Remove the exit code itself, preserving independent counts on either side.
+    # Treat "0, status 404" like "0 and status 404" before dropping punctuation.
+    # Keep wrapped exit codes and parenthetical repeats such as "1 (code 1)" together.
+    text = re.sub(r'\b(0x[0-9a-f]+|\d+)[ \t]*[,;|\r\n.]\s*(?=(?:code|status)\b)', r'\1 and ', text.casefold())
+    words = re.findall(r'[^\W_]+', text)
     remaining = EXIT_STATUS.sub(' ', ' '.join(words)).split()
     return not VERDICT_WORDS.issuperset(remaining)
 

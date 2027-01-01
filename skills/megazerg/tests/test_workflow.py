@@ -514,6 +514,66 @@ class Ledger(unittest.TestCase):
                     trials.run(log, 100, [changed], measure)
                 self.assertEqual(calls, [first])
 
+    def test_trials_reject_lossy_candidate_types(self):
+        from collections import OrderedDict, namedtuple
+        from enum import IntEnum
+        class Quality(IntEnum):
+            LOW = 1
+        class Label(str): pass
+        class Rate(float): pass
+        class Points(list): pass
+        Pair = namedtuple('Pair', 'a b')
+        for i, value in enumerate((Quality.LOW, OrderedDict(a=1), Label('a'), Rate(1.5),
+                                   Points([1]), Pair(1, 2), {Quality.LOW: 'v'},
+                                   {Label('k'): 1}, {'nested': [(Rate(1.5),)]})):
+            with self.subTest(i=i):
+                path = Path(f'lossy{i}')
+                calls = []
+                def measure(c):
+                    calls.append(c)
+                    return (80, True) if type(c) is Quality else (120, True)
+                with self.assertRaisesRegex(TypeError, 'candidate'):
+                    trials.run(path, 100, ['before', value], measure)
+                self.assertEqual(calls, [])
+                self.assertFalse(path.exists())
+                trials.run(path, 100, [json.loads(json.dumps(value))], measure)
+                original = path.read_bytes()
+                calls.clear()
+                with self.assertRaisesRegex(TypeError, 'candidate'):
+                    trials.run(path, 100, [value], measure)
+                self.assertEqual(calls, [])
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_observation_separators_preserve_status(self):
+        for i, observed in enumerate(('exit code 0, status 404', 'status 404, exit code 0')):
+            with self.subTest(observed=observed):
+                def run(op, *args):
+                    return swarm.execute(f'read{i}', op, args)
+                self.plan['tasks'] = dict(read=dict(output='result', needs=[], check='status 404'))
+                self.store()
+                run('init', 'plan.json')
+                token = run('claim', 'read', 'writer')['records']['read']['token']
+                Path('result').write_text('status 404')
+                sha = run('submit', 'read', token)['records']['read']['sha256']
+                proof = dict(task='read', token=token, sha256=sha, check='status 404',
+                             checker='other', method='read HTTP status', observed=observed, verdict='PASS')
+                path = Path(f'status{i}.json')
+                path.write_text(json.dumps(proof))
+                self.assertTrue(run('verify', 'read', token, path.name)['accepted'])
+        for sep in (', ', '; ', '\n', ' | ', '. '):
+            for value in ('code 42', 'status 404', 'status 0x194'):
+                for a, b in (('exit code 0', value), (value, 'exit code 0')):
+                    with self.subTest(text=a+sep+b):
+                        self.assertTrue(swarm.specific(a+sep+b))
+            for msg in ('exit code 0', 'rc=2', 'Process finished with status 1'):
+                with self.subTest(msg=msg, sep=sep):
+                    self.assertFalse(swarm.specific('exit code 1' + sep + msg))
+
+        for msg in ('exit code\n1', 'Process finished with exit\ncode 1',
+                    'Process finished with code 1\n(0xFFFFFFFF)', 'exit code 1, (code 1)'):
+            with self.subTest(msg=msg):
+                self.assertFalse(swarm.specific(msg))
+
     def test_untyped_legacy_candidate(self):
         header = dict(baseline=100, budget=4, improvement=.05)
         for value in ([1], {'1': 'a'}):
