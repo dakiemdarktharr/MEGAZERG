@@ -632,7 +632,8 @@ class Ledger(unittest.TestCase):
                 for a, b in (('exit code 0', value), (value, 'exit code 0')):
                     with self.subTest(text=a+sep+b):
                         self.assertTrue(swarm.specific(a+sep+b))
-            for msg in ('exit code 0', 'rc=2', 'Process finished with status 1'):
+            for msg in ('exit code 0', 'rc=2', 'Process finished with status 1',
+                        'Process completed with code 1', 'Command completed with status 1'):
                 with self.subTest(msg=msg, sep=sep):
                     self.assertFalse(swarm.specific('exit code 1' + sep + msg))
 
@@ -887,7 +888,12 @@ class Ledger(unittest.TestCase):
                     'Process terminated with code -1', 'Process terminated with status 1',
                     'Process finished with error code 1.', 'Process ended with error code 0',
                     'Process terminated with error code -1 (0xFFFFFFFF)',
-                    'Process returned error code 1.', 'Command returned error code 2')
+                    'Process returned error code 1.', 'Command returned error code 2',
+                    'Process completed with code 1', 'Process completed with status 1',
+                    'Process completed with error code 1', 'Process complete with code -1 (0xFFFFFFFF)',
+                    'Command completed with status 1', 'Command complete with error code 1',
+                    'Command finished with exit code 1', 'Command ended with code 1',
+                    'Command terminated with status 1')
         for i, message in enumerate(messages):
             with self.subTest(message=message):
                 def run(op, *args):
@@ -913,7 +919,8 @@ class Ledger(unittest.TestCase):
         for text in ('HTTP status 200', 'Error code 42', '8 rows', '2 tests passed, 0 failed', '8'):
             for mixed in (f'{text}, exit status 0', f'Exit code 1; {text}', f'{text} and rc=1',
                           f'{text}, process finished with code 0', f'Process ended with status 1; {text}',
-                          f'Process finished with error code 1; {text}', f'{text}, process returned error code 1'):
+                          f'Process finished with error code 1; {text}', f'{text}, process returned error code 1',
+                          f'Process completed with status 1; {text}', f'{text}, command completed with error code 1'):
                 with self.subTest(mixed=mixed):
                     self.assertTrue(swarm.specific(mixed))
         for text in ('exit status 0', 'exit status 11', 'exit status 1, rc=2', 'exited with code 0x80',

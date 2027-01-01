@@ -204,7 +204,7 @@ pass passed passes passing problem problems process ran rc result return returnc
 successful successfully suite test tested tests the this true unit valid verified verify was were with without
 works yes zero""".split())
 # An exit status. Other codes, such as an HTTP status, can be the thing under test.
-PROCESS_END = r'process (?:finished|ended|terminated) with'
+PROCESS_END = r'(?:process|command) (?:finished|ended|terminated|completed?) with'
 EXIT_STATUS = re.compile(
     rf'\b(?:{PROCESS_END} (?:error code|code|status)|(?:{PROCESS_END} )?(?:(?:non zero|nonzero) )?'
     r'(?:exit|exited|exits|exitcode|returncode|rc|return status|return code'
