@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 # A test can report more than one outcome through subtests. The worst one stands.
@@ -86,13 +87,15 @@ def cases(suite):
             yield item
 
 
-def checked_call(method, failure, *, asynchronous=False):
+def checked_call(method, failure, *, asynchronous=False, after=None):
     """Catch deferred work before unittest discards a callback's return value."""
     def checked(result):
         if inspect.isawaitable(result) or inspect.isgenerator(result) or inspect.isasyncgen(result):
             if inspect.iscoroutine(result):
                 result.close()
             raise failure('unexecuted coroutine or generator returned by a test or fixture')
+        if after is not None:
+            after()
         return result
 
     if asynchronous and inspect.iscoroutinefunction(method):
@@ -123,17 +126,44 @@ def require_body(case):
         return
     asynchronous = isinstance(case, unittest.IsolatedAsyncioTestCase)
     case._cleanups = CheckedCleanups(case._cleanups, asynchronous=asynchronous)
-    callbacks = [name, 'setUp', 'tearDown']
+    # unittest selects the test method after module/class setup. Fixtures can
+    # also replace tearDown during setUp or the test. Check the callbacks in
+    # their own phase so an instance wrapper cannot hide a later class change.
+    def phase(call, *callbacks, following=None):
+        @functools.wraps(call)
+        def run(*args):
+            with contextlib.ExitStack() as stack:
+                def wrap(key, after=None):
+                    method = getattr(case, key, None)
+                    if method is not None:
+                        checked = checked_call(method, case.failureException,
+                                               asynchronous=key.startswith('async'), after=after)
+                        stack.enter_context(patch.object(case, key, checked))
+
+                for key in callbacks:
+                    wrap(key, (lambda: wrap(following)) if following else None)
+                return call(*args)
+        return run
+
+    # IsolatedAsyncioTestCase calls two fixtures per phase. Resolve the second
+    # one only after the first has run, in unittest's own event loop/context.
     if asynchronous:
-        callbacks.extend(('asyncSetUp', 'asyncTearDown'))
-    if isinstance(case, unittest.FunctionTestCase):
+        case._callSetUp = phase(case._callSetUp, 'setUp', following='asyncSetUp')
+        case._callTearDown = phase(case._callTearDown, 'asyncTearDown', following='tearDown')
+        test = case._callTestMethod
+    elif isinstance(case, unittest.FunctionTestCase):
         # Its runTest, setUp and tearDown all discard the inner callback's result.
-        callbacks.extend(('_testFunc', '_setUpFunc', '_tearDownFunc'))
-    for key in callbacks:
-        method = getattr(case, key, None)
-        if method is not None:
-            can_await = asynchronous and key in (name, 'asyncSetUp', 'asyncTearDown')
-            setattr(case, key, checked_call(method, case.failureException, asynchronous=can_await))
+        case._callSetUp = phase(case._callSetUp, 'setUp', '_setUpFunc')
+        case._callTearDown = phase(case._callTearDown, 'tearDown', '_tearDownFunc')
+        test = phase(case._callTestMethod, '_testFunc')
+    else:
+        case._callSetUp = phase(case._callSetUp, 'setUp')
+        case._callTearDown = phase(case._callTearDown, 'tearDown')
+        test = case._callTestMethod
+
+    def run_test(method):
+        return test(checked_call(method, case.failureException, asynchronous=asynchronous))
+    case._callTestMethod = run_test
 
 
 def shared_fixtures(classes):

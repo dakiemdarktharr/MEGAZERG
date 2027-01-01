@@ -1,6 +1,7 @@
 {
   "required": [
     "test_check.Gate.test_body_that_never_runs",
+    "test_check.Gate.test_callbacks_replaced_by_fixtures",
     "test_check.Gate.test_child_output_stays_out_of_the_receipt",
     "test_check.Gate.test_cleanup_bodies_must_run",
     "test_check.Gate.test_deferred_fixtures_and_function",
@@ -22,6 +23,7 @@
     "test_check.Gate.test_omitted",
     "test_check.Gate.test_pass",
     "test_check.Gate.test_printed_success_is_ignored",
+    "test_check.Gate.test_replaced_callbacks_must_run",
     "test_check.Gate.test_skips",
     "test_check.Gate.test_stale_bytecode",
     "test_check.Gate.test_supervisor_kill_stops_tree",

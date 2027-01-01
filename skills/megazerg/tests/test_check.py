@@ -310,6 +310,83 @@ class Gate(unittest.TestCase):
             self.assertEqual(p.returncode, 1, p.stderr)
             self.assertIn('files changed', p.stdout)
 
+    def test_callbacks_replaced_by_fixtures(self):
+        source = """
+            import unittest
+            class Setup(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): cls.setUp = cls.prepare
+                def prepare(self): self.fail('precondition broken')
+                def test_main(self): self.assertEqual(3 + 5, 8)
+            class Teardown(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): cls.tearDown = cls.finish
+                def finish(self): self.fail('teardown broken')
+                def test_main(self): pass
+            class Body(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): cls.test_main = cls.replacement
+                def replacement(self): self.fail('body broken')
+                def test_main(self): pass
+            class Module(unittest.TestCase):
+                def prepare(self): self.fail('module setup broken')
+                def test_main(self): pass
+            def setUpModule(): Module.setUp = Module.prepare
+            class Late(unittest.TestCase):
+                def setUp(self): type(self).tearDown = type(self).finish
+                def finish(self): self.fail('late teardown broken')
+                def test_main(self): pass
+            class Before(unittest.IsolatedAsyncioTestCase):
+                @classmethod
+                def setUpClass(cls): cls.asyncSetUp = cls.prepare
+                async def prepare(self): self.fail('async setup broken')
+                async def test_main(self): pass
+            class After(unittest.IsolatedAsyncioTestCase):
+                @classmethod
+                def setUpClass(cls): cls.asyncTearDown = cls.finish
+                async def finish(self): self.fail('async teardown broken')
+                async def test_main(self): pass
+            class AsyncLate(unittest.IsolatedAsyncioTestCase):
+                def setUp(self): type(self).asyncSetUp = type(self).prepare
+                async def prepare(self): self.fail('updated async setup broken')
+                async def test_main(self): pass
+            class SyncLate(unittest.IsolatedAsyncioTestCase):
+                async def asyncTearDown(self): type(self).tearDown = type(self).finish
+                def finish(self): self.fail('updated sync teardown broken')
+                async def test_main(self): pass
+            class Good(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): cls.setUp = cls.prepare
+                def setUp(self): self.fail('obsolete method')
+                def prepare(self): self.value = 8
+                def test_main(self): self.assertEqual(self.value, 8)
+        """
+        names = ['Setup', 'Teardown', 'Body', 'Module', 'Late', 'Before', 'After', 'AsyncLate', 'SyncLate', 'Good']
+        outcomes = {f'test_sample.{k}.test_main': 'passed' if k == 'Good' else 'failed' for k in names}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text(json.dumps(dict(required=list(outcomes))))
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            receipt = json.loads(p.stdout)
+            self.assertEqual(receipt['verdict'], 'FAIL')
+            self.assertEqual(receipt['outcomes'], outcomes)
+            self.assertIn('AssertionError: precondition broken', p.stderr)
+
+    def test_replaced_callbacks_must_run(self):
+        for hook in ('setUp', 'test_main', 'tearDown'):
+            with self.subTest(hook=hook):
+                p, receipt = self.check(f'''
+                    @classmethod
+                    def setUpClass(cls): cls.{hook} = cls.deferred
+                    def deferred(self): yield self.fail()
+                    def test_main(self): pass
+                ''', ['test_main'], '--no-skips')
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertEqual(receipt['outcomes'], {'test_sample.T.test_main': 'failed'})
+                self.assertIn('unexecuted coroutine or generator', p.stderr)
+
     def test_deferred_fixtures_and_function(self):
         source = """
             import unittest
