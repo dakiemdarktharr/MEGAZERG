@@ -7,7 +7,8 @@ covers this skill's own test suite. It is not a ledger proof for a task.
 
 The tests run in a child process. A test can end that process at any point and with
 any exit code, so this process owns the receipt and the exit code. It accepts only a
-complete result from a child that ended normally.
+complete result from a child that ended normally. Tests run with the user's
+permissions and must be trusted. Process supervision is not a sandbox.
 """
 import argparse
 import contextlib
@@ -21,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -87,23 +89,39 @@ def require_body(case):
     """Fail a test that returns a coroutine or generator. unittest drops it and reports a pass."""
     name = getattr(case, '_testMethodName', None)
     method = getattr(case, name, None) if name else None
-    # An isolated class runs coroutine functions. It drops everything else like a plain class.
-    if method is None or isinstance(case, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
+    if method is None:
         return
 
-    @functools.wraps(method)
-    def called(*args, **kwargs):
-        result = method(*args, **kwargs)
+    def checked(result):
         if inspect.isawaitable(result) or inspect.isgenerator(result) or inspect.isasyncgen(result):
             if inspect.iscoroutine(result):
                 result.close()
             raise case.failureException('the test returned a coroutine or generator, so its body never ran')
         return result
+
+    if isinstance(case, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
+        @functools.wraps(method)
+        async def called(*args, **kwargs):
+            return checked(await method(*args, **kwargs))
+    else:
+        @functools.wraps(method)
+        def called(*args, **kwargs):
+            return checked(method(*args, **kwargs))
     setattr(case, name, called)
 
 
 def declared(path):
-    data = json.loads(path.read_text(encoding='utf-8'))
+    return parse_manifest(path.read_bytes())
+
+
+def parse_manifest(content):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('duplicate manifest key')
+        return obj
+
+    data = json.loads(content.decode('utf-8'), object_pairs_hook=unique)
     required, may_skip = data.get('required'), data.get('may_skip', [])
     for names in (required, may_skip):
         if not (isinstance(names, list) and all(isinstance(k, str) and k.strip() for k in names)
@@ -156,9 +174,57 @@ def judge(required, may_skip, discovered, seen, no_skips=False):
     return counts, problems
 
 
+def windows_job():
+    """Only this worker owns the job handle. Its exit closes the job and stops descendants."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class BasicLimits(c.Structure):
+        _fields_ = [('process_time', c.c_longlong), ('job_time', c.c_longlong), ('flags', w.DWORD),
+                    ('min_set', c.c_size_t), ('max_set', c.c_size_t), ('active', w.DWORD),
+                    ('affinity', c.c_size_t), ('priority', w.DWORD), ('scheduling', w.DWORD)]
+
+    class ExtendedLimits(c.Structure):
+        _fields_ = [('basic', BasicLimits), ('io_counters', c.c_ulonglong * 6), ('memory', c.c_size_t * 4)]
+
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateJobObjectW.restype = w.HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    limits = ExtendedLimits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not job or not kernel.SetInformationJobObject(w.HANDLE(job), 9, c.byref(limits), c.sizeof(limits)):
+        raise c.WinError(c.get_last_error())
+    if not kernel.AssignProcessToJobObject(w.HANDLE(job), w.HANDLE(-1)):  # current process
+        raise c.WinError(c.get_last_error())
+    # Intentionally leave the non-inheritable handle open for the process lifetime.
+
+
+def watch_supervisor():
+    """The supervisor owns the only write end. Even a hard kill closes it."""
+    parent = os.dup(0)
+    with open(os.devnull, 'rb') as empty:
+        os.dup2(empty.fileno(), 0)
+    if os.name == 'nt':
+        windows_job()
+    elif os.getpgrp() != os.getpid():
+        raise ValueError('test worker requires its own process group')
+
+    def monitor():
+        try:
+            os.read(parent, 1)
+        finally:
+            if os.name != 'nt':
+                os.killpg(os.getpid(), signal.SIGKILL)
+            os._exit(1)
+
+    threading.Thread(target=monitor, daemon=True).start()
+
+
 def execute(suite, result_file):
     """Child process. Run the tests, then write one complete result."""
     try:
+        # -B suppresses writes but still loads stale bytecode. Use an empty cache.
+        sys.pycache_prefix = str(Path(tempfile.gettempdir()) / f'megazerg-{os.getpid()}-nocache')
         tests = unittest.TestLoader().discover(str(suite))
         discovered = [case.id() for case in cases(tests)]
         for case in cases(tests):
@@ -167,8 +233,7 @@ def execute(suite, result_file):
     except SystemExit as e:
         # unittest lets this through from module and class fixtures, even after a failure.
         raise ValueError(f'a fixture stopped the run with SystemExit({e.code})') from None
-    result_file.write_text(json.dumps(dict(discovered=discovered, seen=result.seen,
-                                           successful=result.wasSuccessful())), encoding='utf-8')
+    json.dump(dict(discovered=discovered, seen=result.seen, successful=result.wasSuccessful()), result_file)
 
 
 def wait(child, seconds, received, most):
@@ -189,48 +254,53 @@ def supervise(suite):
         if signal.getsignal(number) != signal.SIG_IGN:
             previous[number] = signal.signal(number, lambda n, frame: received.append(n)) or signal.SIG_DFL
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            result_file = Path(tmp).resolve() / 'result.json'
-            # Test output belongs on stderr. Stdout carries only the receipt.
+        with tempfile.TemporaryFile() as result_file:
             sys.stderr.flush()
-            child = subprocess.Popen([sys.executable, '-B', __file__, '--suite', str(suite), '--result', str(result_file)],
-                                     stdout=sys.stderr)
+            child = subprocess.Popen([sys.executable, '-B', __file__, '--suite', str(suite), '--worker'],
+                                     stdin=subprocess.PIPE, stdout=result_file, start_new_session=os.name != 'nt')
             try:
                 wait(child, float('inf'), received, 0)
-                # A terminal has already sent Ctrl+C to the child. Other senders have not.
+                # Give the worker time to finish before interrupting its isolated group.
                 if received and not wait(child, GRACE, received, 1) and os.name != 'nt':
                     child.send_signal(signal.SIGINT)
                     wait(child, GRACE, received, 1)
             finally:
+                if os.name != 'nt':
+                    # Also clean up descendants if a test abruptly terminated the worker.
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
                 child.kill()
                 child.wait()
-            if signal.SIGINT in received:
-                raise KeyboardInterrupt
-            if received:
-                sys.exit(128 + received[0])
+                child.stdin.close()
             try:
-                result = json.loads(result_file.read_text(encoding='utf-8'))
+                result_file.seek(0)
+                result = json.load(result_file)
             except (OSError, ValueError):
                 result = None
-            if child.returncode or not result:
-                raise ValueError(f'the test process ended with exit code {child.returncode} '
-                                 + ('after' if result else 'without') + ' a complete result')
-            return result
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+    if signal.SIGINT in received:
+        raise KeyboardInterrupt
+    if received:
+        sys.exit(128 + received[0])
+    if child.returncode or not result:
+        raise ValueError(f'the test process ended with exit code {child.returncode} '
+                         + ('after' if result else 'without') + ' a complete result')
+    return result
 
 
 def run(suite, manifest, no_skips=False):
-    required, may_skip = declared(manifest)
     roots = [suite] if suite != SKILL / 'tests' else [SKILL]
     before = fingerprint(*roots)
+    manifest_bytes = manifest.read_bytes()
+    required, may_skip = parse_manifest(manifest_bytes)
     result = supervise(suite)
     discovered, seen = result['discovered'], result['seen']
     counts, problems = judge(required, may_skip, discovered, seen, no_skips)
     if not result['successful'] and not problems:
         problems.append('unittest reported failure')
-    if fingerprint(*roots) != before:
+    if fingerprint(*roots) != before or manifest.read_bytes() != manifest_bytes:
         problems.append('files changed while tests were running')
     return dict(receipt='megazerg-check/1', scope='skill test suite, not a ledger proof',
                 verdict='FAIL' if problems else 'PASS', problems=problems, counts=counts,
@@ -244,11 +314,15 @@ def main():
     cli.add_argument('--suite', type=Path, default=SKILL / 'tests')
     cli.add_argument('--manifest', type=Path)
     cli.add_argument('--no-skips', action='store_true', help='reject permitted skips too')
-    cli.add_argument('--result', type=Path, help=argparse.SUPPRESS)  # Set only for the child process.
+    cli.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     a = cli.parse_args()
     suite = a.suite.resolve()
-    if a.result:
-        return execute(suite, a.result)
+    if a.worker:
+        watch_supervisor()
+        # Keep the result channel private before importing tests. All test output goes to stderr.
+        with os.fdopen(os.dup(1), 'w', encoding='utf-8') as result_file:
+            os.dup2(2, 1)
+            return execute(suite, result_file)
     receipt = run(suite, a.manifest or suite / 'required.json', a.no_skips)
     print(json.dumps(receipt, indent=2))
     return receipt['verdict'] != 'PASS'

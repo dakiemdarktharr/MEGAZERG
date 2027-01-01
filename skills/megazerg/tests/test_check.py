@@ -158,6 +158,149 @@ class Gate(unittest.TestCase):
                 time.sleep(1)
                 self.assertEqual(beat.read_text(), last, 'the child is still running')
 
+    def check_tree(self, kill_supervisor):
+        # Both processes have a bounded lifetime even if supervision fails.
+        source = """
+            import pathlib, subprocess, sys, time, unittest, os
+            class T(unittest.TestCase):
+                def test_a(self):
+                    folder = pathlib.Path(__file__).parent
+                    deadline = time.monotonic() + 25
+                    subprocess.Popen([sys.executable, '-B', str(folder / 'beat.py')])
+                    while time.monotonic() < deadline and not (folder / 'stop').exists():
+                        (folder / 'worker').touch()
+                        if (folder / 'exit').exists():
+                            os._exit(0)
+                        time.sleep(.05)
+        """
+        heartbeat = """
+            from pathlib import Path
+            import time
+            folder = Path(__file__).parent
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline and not (folder / 'stop').exists():
+                (folder / 'descendant').touch()
+                time.sleep(.05)
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'test_sample.py').write_text(textwrap.dedent(source))
+            (folder / 'beat.py').write_text(textwrap.dedent(heartbeat))
+            (folder / 'required.json').write_text('{"required": ["test_sample.T.test_a"]}')
+            beats = [folder / name for name in ('worker', 'descendant')]
+            child = subprocess.Popen([sys.executable, '-B', str(CHECK), '--suite', tmp],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                end = time.monotonic() + 20
+                while not all(p.exists() for p in beats) and time.monotonic() < end and child.poll() is None:
+                    time.sleep(.05)
+                self.assertTrue(all(p.exists() for p in beats))
+                if kill_supervisor:
+                    child.kill()
+                else:
+                    (folder / 'exit').touch()
+                self.assertNotEqual(child.wait(10), 0)
+                time.sleep(1)
+                last = [p.stat().st_mtime_ns for p in beats]
+                time.sleep(1)
+                self.assertEqual([p.stat().st_mtime_ns for p in beats], last)
+            finally:
+                (folder / 'stop').touch()
+                child.kill()
+                child.wait()
+                time.sleep(.2)
+
+    def test_supervisor_kill_stops_tree(self):
+        self.check_tree(True)
+
+    def test_early_exit_stops_descendants(self):
+        self.check_tree(False)
+
+    def failed_suite(self, tmp):
+        p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_isolated_nested_coroutine(self):
+        source = """
+            import unittest
+            class I(unittest.IsolatedAsyncioTestCase):
+                async def body(self): self.fail()
+                async def test_a(self): return self.body()
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text('{"required": ["test_sample.I.test_a"]}')
+            receipt = self.failed_suite(tmp)
+            self.assertEqual(receipt['outcomes'], {'test_sample.I.test_a': 'failed'})
+
+    def test_late_interrupt(self):
+        import _thread
+        from unittest.mock import patch
+        loads = json.loads
+        def interrupted(*args, **kwargs):
+            _thread.interrupt_main(signal.SIGINT)
+            return loads(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text('import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass')
+            with patch.object(json, 'loads', interrupted), self.assertRaises(KeyboardInterrupt):
+                check.supervise(Path(tmp))
+
+    def test_external_manifest_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp, 'tests')
+            suite.mkdir()
+            manifest = Path(tmp, 'external.json')
+            manifest.write_text('{"required":["test_sample.T.test_a"]}')
+            source = """
+                from pathlib import Path
+                import unittest
+                class T(unittest.TestCase):
+                    def test_a(self):
+                        Path(__file__).parent.parent.joinpath('external.json').write_text('{}')
+            """
+            (suite / 'test_sample.py').write_text(textwrap.dedent(source))
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', str(suite),
+                                '--manifest', str(manifest)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertIn('files changed', p.stdout)
+
+    def test_duplicate_manifest_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'required.json')
+            path.write_text('{"required":["missing"],"required":["present"]}')
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                check.declared(path)
+
+    def test_stale_bytecode(self):
+        import py_compile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'test_sample.py')
+            source = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): self.assertTrue(1)"
+            path.write_text(source)
+            cache = path.parent / '__pycache__' / f'{path.stem}.{sys.implementation.cache_tag}.pyc'
+            py_compile.compile(str(path), cfile=str(cache), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            path.write_text(source.replace('True(1)', 'True(0)'))
+            manifest = Path(tmp, 'required.json')
+            manifest.write_text('{"required": ["test_sample.T.test_a"]}')
+            self.assertEqual(self.failed_suite(tmp)['outcomes'], {'test_sample.T.test_a': 'failed'})
+
+    def test_early_exit_cannot_supply_result(self):
+        source = """
+            def test_a(self):
+                import json, os, sys
+                from pathlib import Path
+                if '--result' in sys.argv:
+                    key = self.id()
+                    result = dict(discovered=[key], seen={key: 'passed'}, successful=True)
+                    Path(sys.argv[sys.argv.index('--result') + 1]).write_text(json.dumps(result))
+                os._exit(0)
+        """
+        p, receipt = self.check(source, ['test_a'])
+        self.assertEqual((p.returncode, receipt), (1, None))
+
     def test_body_that_never_runs(self):
         source = '''
             async def test_a(self): self.fail()

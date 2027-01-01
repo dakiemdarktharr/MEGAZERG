@@ -9,6 +9,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import sys
 import time
 
@@ -38,6 +39,9 @@ def local(name):
     require(real.is_relative_to(root), 'outside workspace')
     # A junction or a short 8.3 name inside the workspace gives one file a second path.
     require(real.relative_to(root).as_posix().casefold() == p.as_posix().casefold(), 'aliased path')
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        info = p.stat()
+        require(not stat.S_ISREG(info.st_mode) or info.st_nlink == 1, 'hard link')
     return p
 
 
@@ -92,27 +96,37 @@ def ordered(tasks):
     return order
 
 
-def validate(plan):
+def distinct_files(outputs, reserved=()):
+    """Reserve each file and its parents, including proofs retained across steering."""
+    paths, folders = set(), set()
+    for names in (outputs, reserved):
+        for name in names:
+            path = PurePosixPath(name.casefold())
+            parents = set(path.parents)
+            require(path not in paths and path not in folders and paths.isdisjoint(parents),
+                    'overlapping outputs, plan or proofs')
+            paths.add(path)
+            folders |= parents
+
+
+def validate(plan, source=None):
     require(isinstance(plan, dict) and isinstance(plan.get('goal'), str) and plan['goal'].strip(), 'goal')
     tasks = plan.get('tasks')
     require(isinstance(tasks, dict) and tasks, 'tasks')
     for key in ('workers', 'attempts', 'minutes'):
         require(type(plan.get(key)) is int and 0 < plan[key] <= 100000, key)
-    paths = set()
-    folders = set()
+    outputs = []
     for name, spec in tasks.items():
         require(valid_id(name) and isinstance(spec, dict), 'task')
         require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
         out = local(spec['output']).as_posix().casefold()
         require(not out.startswith('.swarm/') and out != '.swarm', 'state output')
-        parents = {q.as_posix() for q in PurePosixPath(out).parents}
-        require(out not in paths and out not in folders and paths.isdisjoint(parents), 'overlapping outputs')
-        paths.add(out)
-        folders |= parents
+        outputs.append(out)
         needs = spec.get('needs')
         require(isinstance(needs, list) and all(valid_id(k) and k in tasks for k in needs), 'bad dependency')
         require(valid_id(spec.get('lane', 'free')), 'lane')
         require(len(set(needs)) == len(needs), 'duplicate dependency')
+    distinct_files(outputs, [source] if source else ())
     order = ordered(tasks)
     sinks = set(tasks).difference(*(spec['needs'] for spec in tasks.values()))
     require(len(sinks) == 1, 'connect all branches to one final task: ' + ', '.join(sorted(sinks)))
@@ -126,14 +140,14 @@ pass passed passes passing problem problems process ran rc result return returnc
 successful successfully suite test tested tests the this true unit valid verified verify was were with without
 works yes zero""".split())
 # An exit status. Other codes, such as an HTTP status, can be the thing under test.
-EXIT_STATUS = re.compile(r'\b(exit|exited|exits|exitcode|returncode|rc|return code|returned code|(process|command) returned)\b')
+EXIT_STATUS = re.compile(r'\b(exit|exited|exits|exitcode|returncode|rc|return status|return code|returned code|(process|command) returned)\b')
 
 
 def specific(text):
     """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
     words = re.findall(r'[^\W_]+', text.casefold())
     if EXIT_STATUS.search(' '.join(words)):
-        words = [w for w in words if not re.fullmatch(r'\d+|0x[0-9a-f]+', w)]
+        words = [w for w in words if not re.fullmatch(r'\d+|0x[0-9a-f]+|non|nonzero', w)]
     return not VERDICT_WORDS.issuperset(words)
 
 
@@ -196,6 +210,13 @@ def pending(attempts=0):
     return {'status': 'PENDING', 'attempts': attempts}
 
 
+def check_proof_paths(plan, records, extra=None):
+    proofs = [r['proof'] for r in records.values() if r['status'] == 'VERIFIED']
+    if extra:
+        proofs.append(extra)
+    distinct_files((spec['output'] for spec in plan['tasks'].values()), proofs)
+
+
 def change(state, op, args, read=digest):
     if op == 'init':
         require(not state, 'existing run')
@@ -213,7 +234,7 @@ def change(state, op, args, read=digest):
         new = read_plan(args[0])
         changed = set()
         new_records = {}
-        for k in validate(new):
+        for k in validate(new, args[0]):
             spec = new['tasks'][k]
             # Compare as JSON. Python treats 1, 1.0 and true as equal.
             old = json.dumps(plan['tasks'].get(k), sort_keys=True)
@@ -224,6 +245,7 @@ def change(state, op, args, read=digest):
         require(new['minutes'] == plan['minutes'], 'deadline is immutable')
         require(all(r['attempts'] < new['attempts'] or r['status'] != 'PENDING'
                     for r in new_records.values()), 'pending task has no attempts left')
+        check_proof_paths(new, new_records)
         state.update(version=state['version']+1, plan=new, records=new_records)
         return
     if op == 'repair':
@@ -254,9 +276,14 @@ def change(state, op, args, read=digest):
         return
     require(op == 'verify' and r['status'] == 'VERIFYING', 'submit first')
     report = local(args[2])
-    require(report.stat().st_size <= 1024*1024, 'oversize evidence')
-    before = digest(args[2])
-    data = parse(report.read_text(encoding='utf-8-sig'))
+    check_proof_paths(plan, records, args[2])
+    # Bind the verdict to the exact bytes parsed, even if the file is swapped and restored.
+    require(report.is_file() and report.stat().st_size, f'missing or empty {args[2]}')
+    with report.open('rb') as f:
+        content = f.read(1024*1024 + 1)
+    require(len(content) <= 1024*1024, 'oversize evidence')
+    before = hashlib.sha256(content).hexdigest()
+    data = parse(content.decode('utf-8-sig'))
     require(isinstance(data, dict), 'evidence must be a JSON object')
     require(all(data.get(k) == v for k, v in dict(task=key, token=r['token'], sha256=r['sha256'],
                 check=spec['check'], verdict='PASS').items()), 'wrong evidence or failed check')
@@ -293,14 +320,14 @@ def execute(run, op, args):
     require(valid_id(run), 'run name')
     if op == 'validate':
         plan = read_plan(args[0])
-        order = validate(plan)
+        order = validate(plan, args[0])
         return dict(order=order, roots=[k for k in order if not plan['tasks'][k]['needs']],
                     final=order[-1])
     path = local('.swarm/' + run + '.sqlite')
     if op == 'init':
         # Reject a bad plan before creating any file.
         plan = read_plan(args[0])
-        args = plan, validate(plan)
+        args = plan, validate(plan, args[0])
         path.parent.mkdir(exist_ok=True)
         # Another run in this workspace can create the file first.
         with contextlib.suppress(FileExistsError), (path.parent / '.gitignore').open('x') as ignore:

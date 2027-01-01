@@ -431,6 +431,101 @@ class Ledger(unittest.TestCase):
         command('steer','plan.json')
         self.assertEqual(command('claim','data','datawriter')['ready'],[])
 
+    def test_hardlink_alias(self):
+        self.verify('schema')
+        Path('data.txt').hardlink_to('schema.txt')
+        with self.assertRaisesRegex(ValueError, 'hard link'):
+            command('validate', 'plan.json')
+        self.assertEqual(command('status')['stale'], ['join', 'schema'])
+        token = command('claim', 'data', 'writer')['records']['data']['token']
+        with self.assertRaisesRegex(ValueError, 'hard link'):
+            command('submit', 'data', token)
+
+    def test_plan_is_not_an_output(self):
+        self.plan['tasks']['schema']['output'] = './plan.json'
+        self.store()
+        for op in ('validate', 'init', 'steer'):
+            with self.subTest(op=op), self.assertRaisesRegex(ValueError, 'overlap'):
+                swarm.execute('demo' if op == 'steer' else 'other', op, ['plan.json'])
+        self.assertFalse(Path('.swarm/other.sqlite').exists())
+
+    def test_verified_bytes_match_proof(self):
+        token, sha = self.submit('schema')
+        report = dict(task='schema', token=token, sha256=sha, check='contains exactly schema',
+                      checker='other', method='read', observed='schema', verdict='PASS')
+        proof = Path('proof.json')
+        failure = json.dumps(dict(report, verdict='FAIL'))
+        proof.write_text(failure)
+        digest, parse = swarm.digest, swarm.parse
+
+        def after_hash(name):
+            value = digest(name)
+            if name == proof.name:
+                proof.write_text(json.dumps(report))
+            return value
+
+        def after_read(text):
+            proof.write_text(failure)
+            return parse(text)
+
+        with patch('swarm.digest', after_hash), patch('swarm.parse', after_read):
+            with self.assertRaises(ValueError):
+                command('verify', 'schema', token, proof.name)
+        self.assertEqual(command('status')['summary']['schema'], 'VERIFYING')
+
+    def test_exit_status_only(self):
+        for text in ('Command returned non-zero exit status 1.', 'Return status: 2', 'Exited with nonzero code 3'):
+            with self.subTest(text=text):
+                self.assertFalse(swarm.specific(text))
+        self.assertTrue(swarm.specific('Returned status code 404'))
+
+    def test_proof_overlaps_output(self):
+        t, h = self.submit('schema')
+        record = dict(task='schema', token=t, sha256=h, check='contains exactly schema',
+                      checker='other', method='read', observed='schema', verdict='PASS')
+        Path('data.txt').write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            command('verify', 'schema', t, './data.txt')
+        self.assertEqual(command('status')['summary']['schema'], 'VERIFYING')
+
+    def test_steer_overlaps_proof(self):
+        before = self.verify('schema')
+        self.plan['tasks']['data']['output'] = './schema.json'
+        self.store()
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            command('steer', 'plan.json')
+        self.assertEqual(command('status'), before)
+
+    def test_trials_strict_gain(self):
+        for i, (base, value) in enumerate(((100, 95.000000001), (1.2, 1.14))):
+            with self.subTest(value=value):
+                result = trials.run(f'log{i}', base, ['A'], lambda k: (value, True))
+                self.assertEqual(result, ('baseline', base) if i == 0 else ('A', value))
+
+    def test_trials_unterminated_row(self):
+        def run(grid):
+            return trials.run('log', 100, grid, lambda k: (k, True))
+        run([90])
+        log = Path('log')
+        log.write_text(log.read_text().rstrip('\n'))
+        self.assertEqual(run([90, 80]), (80, 80))
+        self.assertEqual(run([90, 80]), (80, 80))
+
+    def test_trials_ambiguous_keys(self):
+        with self.assertRaisesRegex(ValueError, 'key'):
+            trials.run('log', 100, [{1: 'a', '1': 'b'}], lambda k: (90, True))
+        self.assertFalse(Path('log').exists())
+
+    def test_trials_invalid_history(self):
+        trials.run('log', 100, [110], lambda k: (k, True))
+        path = Path('log')
+        previous = path.read_text()
+        for bad in (previous.replace('DISCARD', 'KEEP'), previous.replace('DISCARD', 'UNKNOWN'),
+                    previous.replace('110}', 'NaN}')):
+            path.write_text(bad)
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                trials.run('log', 100, [110], lambda k: (k, True))
+
     def test_trials(self):
         history=[]
         def evaluate(k):
