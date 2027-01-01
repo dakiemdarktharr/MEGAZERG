@@ -546,6 +546,63 @@ class Ledger(unittest.TestCase):
                     path.write_bytes(original)
         self.assertTrue(command('verify', 'join', token, 'join.json')['accepted'])
 
+    def test_output_names_before_and_after_mkdir(self):
+        original = command('status')
+        for exists in (False, True):
+            if exists:
+                Path('fresh/raw').mkdir(parents=True)
+            self.plan['tasks']['schema']['output'] = 'fresh/raw/sales?.csv'
+            self.store()
+            run = f'export{int(exists)}'
+            if os.name == 'nt':
+                for op in ('validate', 'init', 'steer'):
+                    with self.subTest(exists=exists, op=op), self.assertRaisesRegex(ValueError, 'Windows output'):
+                        swarm.execute('demo' if op == 'steer' else run, op, ['plan.json'])
+                with self.subTest(exists=exists):
+                    self.assertFalse(Path(f'.swarm/{run}.sqlite').exists())
+                    self.assertEqual(command('status'), original)
+            else:
+                command('validate', 'plan.json')
+                self.assertIn('schema', swarm.execute(run, 'init', ['plan.json'])['ready'])
+                if exists:
+                    Path('fresh/raw/sales?.csv').write_text('sample')
+            self.plan['tasks']['schema']['output'] = 'fresh/raw/sales-2027.csv'
+            self.store()
+            command('validate', 'plan.json')
+        self.assertEqual(command('steer', 'plan.json')['ready'], ['schema', 'data'])
+
+    def test_output_character_groups(self):
+        for char in '<>"|?*' + ''.join(chr(i) for i in range(1, 32)):
+            for output in (f'fresh/raw/sales{char}.csv', f'fresh/r{char}w/data.csv'):
+                with self.subTest(output=output):
+                    self.plan['tasks']['schema']['output'] = output
+                    if os.name == 'nt':
+                        with self.assertRaisesRegex(ValueError, 'Windows output'):
+                            swarm.validate(self.plan)
+                    else:
+                        swarm.validate(self.plan)
+        for name in ('file[1].csv', 'a+b & c.txt', 'report#2.csv', 'COM10.csv', 'NUL-data', 'lpt0.txt'):
+            self.plan['tasks']['schema']['output'] = 'fresh/raw/' + name
+            swarm.validate(self.plan)
+
+    def test_output_device_aliases(self):
+        for output in ('fresh/raw/NuL', 'fresh/raw/NUL/data.csv', 'fresh/raw/AUX.txt', 'fresh/raw/NUL.csv'):
+            with self.subTest(output=output):
+                self.plan['tasks']['schema']['output'] = output
+                # Windows versions differ on which path components refer to DOS devices.
+                path = Path(output)
+                if os.name == 'nt' and any(os.path.abspath(p).startswith('\\\\.\\') for p in (path, *path.parents)):
+                    with self.assertRaisesRegex(ValueError, 'Windows output'):
+                        swarm.validate(self.plan)
+                else:
+                    swarm.validate(self.plan)
+
+    def test_unc_uses_existing_path_rules(self):
+        # No connection to a share. The local device and character checks must not run.
+        with patch('swarm.os.path.abspath', side_effect=AssertionError('local resolution')):
+            for name in ('fresh/raw/NUL', 'fresh/raw/sales?.csv'):
+                swarm.check_windows_output(Path(name), r'\\server\share')
+
     def test_impossible_output_paths(self):
         Path('existing').mkdir()
         Path('regular').write_text('other data')

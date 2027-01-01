@@ -4,6 +4,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
@@ -23,13 +24,26 @@ def valid_id(s):
     return isinstance(s, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', s)
 
 
-def local(name):
+def check_windows_output(path, drive):
+    """Check local Win32 names before a missing directory can mask an invalid component."""
+    if drive.startswith('\\\\'):  # Keep the existing rules for UNC workspaces.
+        return
+    require(not re.search(r'[<>"|?*\x01-\x1f]', str(path)), 'invalid Windows output name')
+    # Ask Windows which prefixes actually resolve to devices. A fixed list of stems
+    # would also reject ordinary files on some systems.
+    for prefix in (path, *path.parents):
+        require(not os.path.abspath(prefix).startswith('\\\\.\\'), 'Windows output refers to a device')
+
+
+def local(name, *, output=False):
     require(isinstance(name, str) and name and not any(c in name for c in ':\\\0'),
             'relative path with forward slashes required')
     p = Path(name)
     require(not p.is_absolute() and '..' not in p.parts and p.parts, 'path escape')
     # Windows drops trailing dots and spaces, so "a.txt." would open "a.txt".
     require(all(part == part.rstrip('. ') for part in p.parts), 'name ends with a dot or space')
+    if output and os.name == 'nt':
+        check_windows_output(p, Path.cwd().drive)
     for f in (p, *p.parents):
         require(not f.is_symlink(), 'symlink')
     try:
@@ -119,7 +133,7 @@ def validate(plan, source=None):
     for name, spec in tasks.items():
         require(valid_id(name) and isinstance(spec, dict), 'task')
         require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
-        path = local(spec['output'])
+        path = local(spec['output'], output=True)
         require(not path.exists() or path.is_file(), 'output is not a regular file')
         for parent in path.parents:
             if parent.exists():
