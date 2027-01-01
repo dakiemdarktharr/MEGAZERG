@@ -67,7 +67,8 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     factor = 1 - Fraction(str(improvement))
 
     def improves(value, previous):
-        return value < previous and Fraction(str(value)) <= Fraction(str(previous)) * factor
+        current, prior = Fraction(str(value)), Fraction(str(previous))
+        return current < prior and current <= prior * factor
 
     candidates = list(candidates)
     # Check JSON compatibility before measuring any candidate.

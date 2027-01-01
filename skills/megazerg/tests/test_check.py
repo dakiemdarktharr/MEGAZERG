@@ -765,6 +765,59 @@ class Gate(unittest.TestCase):
         p, receipt = self.check(source, ['test_a'])
         self.assertEqual((p.returncode, receipt), (1, None))
 
+    def test_deferred_context_managers(self):
+        source = """
+            import contextlib, unittest
+            class T(unittest.TestCase):
+                @contextlib.contextmanager
+                def test_body(self):
+                    print('unexpected entry')
+                    self.fail()
+                    yield
+                def test_cleanup(self): self.addCleanup(self.test_body)
+            class Setup(unittest.TestCase):
+                @contextlib.contextmanager
+                def setUp(self):
+                    print('unexpected entry')
+                    self.fail()
+                    yield
+                def test_a(self): pass
+            class Async(unittest.IsolatedAsyncioTestCase):
+                @contextlib.asynccontextmanager
+                async def test_body(self):
+                    print('unexpected entry')
+                    self.fail()
+                    yield
+                async def test_return(self): return self.test_body()
+                @contextlib.asynccontextmanager
+                async def resource(self): yield 42
+                async def test_valid(self):
+                    async with self.resource() as value: self.assertEqual(value, 42)
+        """
+        names = ['T.test_body', 'T.test_cleanup', 'Setup.test_a', 'Async.test_body', 'Async.test_return']
+        expected = {'test_sample.' + name: 'failed' for name in names}
+        expected['test_sample.Async.test_valid'] = 'passed'
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text(json.dumps(dict(required=list(expected))))
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                               capture_output=True, text=True, timeout=60)
+        self.assertNotIn('unexpected entry', p.stderr)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(json.loads(p.stdout)['outcomes'], expected)
+
+        p, receipt = self.check("""
+            import contextlib
+            @contextlib.contextmanager
+            def helper(self): yield 42
+            def test_a(self):
+                manager = self.helper()
+                with manager as value: self.assertEqual(value, 42)
+                return manager
+        """, ['test_a'], '--no-skips')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(receipt['verdict'], 'PASS')
+
     def test_body_that_never_runs(self):
         source = '''
             async def test_a(self): self.fail()

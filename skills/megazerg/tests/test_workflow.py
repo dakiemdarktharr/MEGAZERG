@@ -1137,6 +1137,32 @@ class Ledger(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             trials.run('typed', 100, [True], lambda k: (80, True))
 
+    def test_trials_decimal_strict_gain(self):
+        rounded = 1.0000000000000001e18
+        equal = 1000000000000000100
+        larger = 1000000000000000128
+        cases = [(rounded, equal, 0, False), (larger, rounded, 1e-17, True),
+                 (larger, rounded, 3e-17, False), (rounded, equal - 1, 0, True)]
+        for i, (base, value, threshold, keep) in enumerate(cases):
+            with self.subTest(i=i):
+                path = Path(f'log{i}')
+                calls = []
+                def measure(candidate):
+                    calls.append(candidate)
+                    return value, True
+                expected = ('A', value) if keep else ('baseline', base)
+                for _ in range(2):
+                    self.assertEqual(trials.run(path, base, ['A'], measure, improvement=threshold), expected)
+                self.assertEqual(calls, ['A'])
+                row = json.loads(path.read_text().splitlines()[1])
+                self.assertEqual(row['decision'], 'KEEP' if keep else 'DISCARD')
+
+        # A previously accepted tie must also fail the check during recovery.
+        path = Path('log0')
+        path.write_text(path.read_text().replace('DISCARD', 'KEEP'))
+        with self.assertRaisesRegex(ValueError, 'below threshold'):
+            trials.run(path, rounded, ['A'], self.fail, improvement=0)
+
     def test_trials_exact_threshold(self):
         for i, (baseline, value, improvement, kept) in enumerate([(.7, .665, .05, True), (3, 2.7, .1, True), (100, 95, .05, True),
                                                                   (100, 95.01, .05, False), (100, 100, 0, False)]):

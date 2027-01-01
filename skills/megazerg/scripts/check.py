@@ -100,6 +100,11 @@ def cases(suite):
 def checked_call(method, failure, *, asynchronous=False, after=None):
     """Catch deferred work before unittest discards a callback's return value."""
     def checked(result):
+        # contextlib retains the generator factory until __enter__ or
+        # __aenter__. Never enter a returned manager on the test's behalf.
+        if (isinstance(result, (contextlib._GeneratorContextManager, contextlib._AsyncGeneratorContextManager))
+                and hasattr(result, 'func')):
+            raise failure('unentered generator context manager returned by a test or fixture')
         if inspect.isawaitable(result) or inspect.isgenerator(result) or inspect.isasyncgen(result):
             if inspect.iscoroutine(result):
                 result.close()
