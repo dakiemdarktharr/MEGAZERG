@@ -17,6 +17,32 @@ def metric(value):
     return type(value) in (int, float) and value > 0 and (type(value) is int or math.isfinite(value))
 
 
+def candidate_types(value):
+    """Record the distinctions lost by JSON arrays and object keys."""
+    if isinstance(value, (list, tuple)):
+        return [type(value).__name__, [candidate_types(item) for item in value]]
+    if isinstance(value, dict):
+        # Encoding the key itself keeps the integer 1 distinct from the string "1".
+        return {json.dumps(key): candidate_types(item) for key, item in value.items()}
+    return None
+
+
+def ambiguous_legacy(value):
+    if isinstance(value, list):
+        return True  # May have been a tuple.
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if ambiguous_legacy(child):
+                return True
+            try:
+                decoded = json.loads(key)
+            except ValueError:
+                continue
+            if (decoded is None or type(decoded) in (int, float, bool)) and json.dumps(decoded) == key:
+                return True
+    return False
+
+
 def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     if not (type(budget) is int and 0 < budget and type(improvement) in (int, float)
             and 0 <= improvement < 1 and metric(baseline)):
@@ -28,7 +54,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
         return value < previous and Fraction(str(value)) <= Fraction(str(previous)) * factor
 
     candidates = list(candidates)
-    # The log holds JSON, where a tuple is a list. Compare candidates in that form.
+    # Check JSON compatibility before measuring any candidate.
     logged = json.loads(json.dumps(candidates, allow_nan=False), object_pairs_hook=unique)
     path = Path(log)
     initial = {'baseline': baseline, 'budget': budget, 'improvement': improvement}
@@ -44,10 +70,17 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     # Compare text, because Python treats 1 and true as equal.
     def text(value):
         return json.dumps(value, sort_keys=True)
-    if header != initial or text([x['candidate'] for x in rows]) != text(logged[:len(rows)]):
+    if (header != initial or type(header['budget']) is not int or not metric(header['baseline'])
+            or type(header['improvement']) not in (int, float)
+            or text([x['candidate'] for x in rows]) != text(logged[:len(rows)])):
         raise ValueError('changed baseline, budget or candidates')
     best = ('baseline', baseline)
     for candidate, row in zip(candidates, rows):
+        if 'types' not in row:
+            if ambiguous_legacy(row['candidate']):
+                raise ValueError('ambiguous candidate types in legacy trial history')
+        elif row['types'] != candidate_types(candidate):
+            raise ValueError('changed candidate types')
         decision, value = row.get('decision'), row.get('value')
         if decision == 'CRASH' and 'value' in row and value is None:
             continue
@@ -70,6 +103,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
         except (Exception, SystemExit):
             decision, value = 'CRASH', None
         with path.open('a') as f:
-            f.write(separator + json.dumps(dict(candidate=entry, decision=decision, value=value))+'\n')
+            row = dict(candidate=entry, types=candidate_types(candidate), decision=decision, value=value)
+            f.write(separator + json.dumps(row)+'\n')
         separator = ''
     return best

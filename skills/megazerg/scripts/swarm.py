@@ -119,7 +119,13 @@ def validate(plan, source=None):
     for name, spec in tasks.items():
         require(valid_id(name) and isinstance(spec, dict), 'task')
         require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
-        out = local(spec['output']).as_posix().casefold()
+        path = local(spec['output'])
+        require(not path.exists() or path.is_file(), 'output is not a regular file')
+        for parent in path.parents:
+            if parent.exists():
+                require(parent.is_dir(), 'output parent is not a directory')
+                break
+        out = path.as_posix().casefold()
         require(not out.startswith('.swarm/') and out != '.swarm', 'state output')
         outputs.append(out)
         needs = spec.get('needs')
@@ -140,15 +146,19 @@ pass passed passes passing problem problems process ran rc result return returnc
 successful successfully suite test tested tests the this true unit valid verified verify was were with without
 works yes zero""".split())
 # An exit status. Other codes, such as an HTTP status, can be the thing under test.
-EXIT_STATUS = re.compile(r'\b(exit|exited|exits|exitcode|returncode|rc|return status|return code|returned code|(process|command) returned)\b')
+EXIT_STATUS = re.compile(
+    r'\b(?:(?:non zero|nonzero) )?(?:exit|exited|exits|exitcode|returncode|rc|return status|return code'
+    r'|returned code|(?:process|command) returned)'
+    r'\b(?: (?:with|status|code|of|is|was|non|zero|nonzero)\b)*'
+    r'(?: (?:0x[0-9a-f]+|\d+)\b(?: (?:code|status) (?:0x[0-9a-f]+|\d+)\b)*)?')
 
 
 def specific(text):
     """Reject a bare verdict or exit status. Whether an observation is true still needs a reviewer."""
     words = re.findall(r'[^\W_]+', text.casefold())
-    if EXIT_STATUS.search(' '.join(words)):
-        words = [w for w in words if not re.fullmatch(r'\d+|0x[0-9a-f]+|non|nonzero', w)]
-    return not VERDICT_WORDS.issuperset(words)
+    # Remove the exit code itself, preserving independent counts on either side.
+    remaining = EXIT_STATUS.sub(' ', ' '.join(words)).split()
+    return not VERDICT_WORDS.issuperset(remaining)
 
 
 def invalid(state, read=digest, *, strict=False):
@@ -269,9 +279,9 @@ def change(state, op, args, read=digest):
     if op == 'fail':
         r.update(status='FAILED' if r['attempts'] >= plan['attempts'] else 'PENDING', reason=args[2], ended=time.time())
         return
-    require(key not in invalid(state, read), 'stale dependencies or artifact')
     if op == 'submit':
         require(r['status'] == 'RUNNING', 'already submitted')
+        require(key not in invalid(state, read), 'stale dependencies or artifact')
         r.update(status='VERIFYING', sha256=read(spec['output']))
         return
     require(op == 'verify' and r['status'] == 'VERIFYING', 'submit first')
@@ -292,6 +302,9 @@ def change(state, op, args, read=digest):
     require(all(isinstance(data.get(k), str) and data[k].strip() for k in ('method','observed')), 'observations required')
     require(specific(data['observed']), 'observed must state what was seen, not only that it passed')
     require(before == digest(args[2]), 'proof changed')
+    # First hash the submitted file and its inputs only after reading the evidence.
+    # The reply can reuse those hashes without carrying a pre-review snapshot.
+    require(key not in invalid(state, read), 'stale dependencies or artifact')
     r.update(status='VERIFIED', proof=args[2], proof_hash=before, checker=data['checker'], ended=time.time())
 
 

@@ -496,6 +496,94 @@ class Ledger(unittest.TestCase):
             command('steer', 'plan.json')
         self.assertEqual(command('status'), before)
 
+    def test_resume_preserves_candidate_types(self):
+        pairs = [({1: 'a'}, {'1': 'a'}), ((1,), [1]), ({'k': [()]}, {'k': [[]]}),
+                 ({'1': 'a'}, {1: 'a'}), ([1], (1,))]
+        for i, (first, changed) in enumerate(pairs):
+            with self.subTest(first=first):
+                log = f'typed-{i}'
+                calls = []
+                def measure(candidate):
+                    calls.append(candidate)
+                    return 85, True
+                for _ in range(2):
+                    self.assertEqual(trials.run(log, 100, [first], measure), (first, 85))
+                with self.assertRaisesRegex(ValueError, 'changed'):
+                    trials.run(log, 100, [changed], measure)
+                self.assertEqual(calls, [first])
+
+    def test_untyped_legacy_candidate(self):
+        header = dict(baseline=100, budget=4, improvement=.05)
+        for value in ([1], {'1': 'a'}):
+            row = dict(candidate=value, decision='KEEP', value=85)
+            Path('old').write_text(json.dumps(header) + '\n' + json.dumps(row))
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'ambiguous'):
+                trials.run('old', 100, [value], self.fail)
+        row['candidate'] = 'A'
+        Path('old').write_text(json.dumps(header) + '\n' + json.dumps(row))
+        self.assertEqual(trials.run('old', 100, ['A'], self.fail), ('A', 85))
+
+    def test_change_during_verification(self):
+        self.verify('schema')
+        self.verify('data')
+        token, sha = self.submit('join')
+        proof = dict(task='join', token=token, sha256=sha, check='contains exactly join',
+                     checker='other', method='read', observed='join', verdict='PASS')
+        Path('join.json').write_text(json.dumps(proof))
+        parse = swarm.parse
+        for name in ('join.txt', 'schema.txt', 'data.json'):
+            with self.subTest(name=name):
+                path = Path(name)
+                original = path.read_bytes()
+                def rewrite(text):
+                    path.write_text('changed during proof review')
+                    return parse(text)
+                try:
+                    with patch('swarm.parse', rewrite), self.assertRaisesRegex(ValueError, 'stale'):
+                        command('verify', 'join', token, 'join.json')
+                    self.assertEqual(command('status')['records']['join']['status'], 'VERIFYING')
+                finally:
+                    path.write_bytes(original)
+        self.assertTrue(command('verify', 'join', token, 'join.json')['accepted'])
+
+    def test_impossible_output_paths(self):
+        Path('existing').mkdir()
+        Path('regular').write_text('other data')
+        for name in ('existing', 'regular/x.txt', 'regular/new/x.txt'):
+            self.plan['tasks']['schema']['output'] = name
+            self.store()
+            for op in ('validate', 'init', 'steer'):
+                with self.subTest(name=name, op=op), self.assertRaisesRegex(ValueError, 'output'):
+                    swarm.execute('demo' if op == 'steer' else 'bad', op, ['plan.json'])
+        self.assertFalse(Path('.swarm/bad.sqlite').exists())
+        self.plan['tasks']['schema']['output'] = 'existing/new/x.txt'
+        self.store()
+        command('validate', 'plan.json')
+
+    def test_exit_status_preserves_measurements(self):
+        for text in ('Error code 42', '2 tests passed, 0 failed', '8'):
+            for mixed in (f'{text}, exit status 0', f'Exit code 1; {text}', f'{text} and rc=1'):
+                with self.subTest(mixed=mixed):
+                    self.assertTrue(swarm.specific(mixed))
+        for text in ('exit status 0', 'exit status 11', 'exit status 1, rc=2', 'exited with code 0x80',
+                     'exit nonzero', 'non-zero exit status', 'exit code 1 (code 1)'):
+            with self.subTest(text=text):
+                self.assertFalse(swarm.specific(text))
+
+    def test_boolean_trial_header(self):
+        for field in ('baseline', 'budget', 'improvement'):
+            header = dict(baseline=1, budget=1, improvement=0)
+            header[field] = bool(header[field])
+            path = Path(field)
+            path.write_text(json.dumps(header) + '\n')
+            original = path.read_bytes()
+            calls = []
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    trials.run(path, 1, ['A'], lambda c: (calls.append(c) or .8, True), 1, 0)
+                self.assertEqual(calls, [])
+                self.assertEqual(path.read_bytes(), original)
+
     def test_trials_strict_gain(self):
         for i, (base, value) in enumerate(((100, 95.000000001), (1.2, 1.14))):
             with self.subTest(value=value):

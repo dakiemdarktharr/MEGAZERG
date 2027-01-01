@@ -267,6 +267,49 @@ class Gate(unittest.TestCase):
             self.assertEqual(p.returncode, 1, p.stderr)
             self.assertIn('files changed', p.stdout)
 
+    def test_deferred_fixtures_and_function(self):
+        source = """
+            import unittest
+            class T(unittest.TestCase):
+                async def setUp(self): self.fail()
+                def test_a(self): pass
+            class U(unittest.TestCase):
+                def tearDown(self): yield self.fail()
+                def test_a(self): pass
+            async def deferred(): raise RuntimeError('never awaited')
+            def load_tests(loader, tests, pattern):
+                tests.addTest(unittest.FunctionTestCase(deferred))
+                return tests
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            ids = ['test_sample.T.test_a', 'test_sample.U.test_a', 'deferred']
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text(json.dumps(dict(required=ids)))
+            receipt = self.failed_suite(tmp)
+            self.assertEqual(receipt['verdict'], 'FAIL')
+            for name in ids:
+                self.assertIn(receipt['outcomes'][name], ('failed', 'error'))
+
+    def test_deferred_shared_fixtures(self):
+        for hook in ('setUpClass', 'tearDownClass', 'setUpModule', 'tearDownModule'):
+            with self.subTest(hook=hook), tempfile.TemporaryDirectory() as tmp:
+                source = 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n'
+                if hook.endswith('Class'):
+                    source += f'    @classmethod\n    async def {hook}(cls): raise RuntimeError()\n'
+                else:
+                    source += f'def {hook}(): yield 1\n'
+                Path(tmp, 'test_sample.py').write_text(source)
+                Path(tmp, 'required.json').write_text('{"required":["test_sample.T.test_a"]}')
+                self.assertEqual(self.failed_suite(tmp)['verdict'], 'FAIL')
+
+    def test_fixture_error_is_not_an_execution(self):
+        counts = self.rejected("""
+            @classmethod
+            def setUpClass(cls): raise RuntimeError('broken fixture')
+            def test_a(self): self.fail()
+        """, ['test_a'], reason='setUpClass')
+        self.assertEqual((counts['executed'], counts['not_run'], counts['errors']), (0, 1, 1))
+
     def test_duplicate_manifest_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, 'required.json')

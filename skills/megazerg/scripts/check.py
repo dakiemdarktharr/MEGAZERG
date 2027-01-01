@@ -85,21 +85,16 @@ def cases(suite):
             yield item
 
 
-def require_body(case):
-    """Fail a test that returns a coroutine or generator. unittest drops it and reports a pass."""
-    name = getattr(case, '_testMethodName', None)
-    method = getattr(case, name, None) if name else None
-    if method is None:
-        return
-
+def checked_call(method, failure, *, asynchronous=False):
+    """Catch deferred work before unittest discards a callback's return value."""
     def checked(result):
         if inspect.isawaitable(result) or inspect.isgenerator(result) or inspect.isasyncgen(result):
             if inspect.iscoroutine(result):
                 result.close()
-            raise case.failureException('the test returned a coroutine or generator, so its body never ran')
+            raise failure('unexecuted coroutine or generator returned by a test or fixture')
         return result
 
-    if isinstance(case, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
+    if asynchronous and inspect.iscoroutinefunction(method):
         @functools.wraps(method)
         async def called(*args, **kwargs):
             return checked(await method(*args, **kwargs))
@@ -107,7 +102,43 @@ def require_body(case):
         @functools.wraps(method)
         def called(*args, **kwargs):
             return checked(method(*args, **kwargs))
-    setattr(case, name, called)
+    return called
+
+
+def require_body(case):
+    name = getattr(case, '_testMethodName', None)
+    if not name:
+        return
+    asynchronous = isinstance(case, unittest.IsolatedAsyncioTestCase)
+    callbacks = [name, 'setUp', 'tearDown']
+    if asynchronous:
+        callbacks.extend(('asyncSetUp', 'asyncTearDown'))
+    if isinstance(case, unittest.FunctionTestCase):
+        # Its runTest, setUp and tearDown all discard the inner callback's result.
+        callbacks.extend(('_testFunc', '_setUpFunc', '_tearDownFunc'))
+    for key in callbacks:
+        method = getattr(case, key, None)
+        if method is not None:
+            can_await = asynchronous and key in (name, 'asyncSetUp', 'asyncTearDown')
+            setattr(case, key, checked_call(method, case.failureException, asynchronous=can_await))
+
+
+def shared_fixtures(classes):
+    """Wrap each shared hook once in this disposable worker. Preserve classmethod binding."""
+    for base in {base for cls in classes for base in cls.__mro__} - {object, unittest.TestCase}:
+        for name in ('setUpClass', 'tearDownClass'):
+            hook = vars(base).get(name)
+            if isinstance(hook, classmethod):
+                setattr(base, name, classmethod(checked_call(hook.__func__, AssertionError)))
+            elif isinstance(hook, staticmethod):
+                setattr(base, name, staticmethod(checked_call(hook.__func__, AssertionError)))
+            elif callable(hook):
+                setattr(base, name, checked_call(hook, AssertionError))
+    for module in {sys.modules.get(cls.__module__) for cls in classes}:
+        for name in ('setUpModule', 'tearDownModule'):
+            hook = getattr(module, name, None)
+            if callable(hook):
+                setattr(module, name, checked_call(hook, AssertionError))
 
 
 def declared(path):
@@ -167,8 +198,10 @@ def judge(required, may_skip, discovered, seen, no_skips=False):
         if outcome == 'skipped' and k in may_skip and not no_skips:
             continue
         problems.append(f'{k}: {outcome}')
+    # Fixture errors stay visible in outcomes but are not executions of discovered tests.
+    executed = sum(seen[k] != 'skipped' for k in set(discovered).intersection(seen))
     counts = dict(required=len(required), discovered=len(set(discovered)),
-                  executed=len(seen) - count['skipped'], passed=count['passed'], failed=count['failed'],
+                  executed=executed, passed=count['passed'], failed=count['failed'],
                   errors=count['error'], skipped=count['skipped'], expected_failures=count['expected_failure'],
                   not_run=len(set(discovered) - set(seen)))
     return counts, problems
@@ -227,6 +260,7 @@ def execute(suite, result_file):
         sys.pycache_prefix = str(Path(tempfile.gettempdir()) / f'megazerg-{os.getpid()}-nocache')
         tests = unittest.TestLoader().discover(str(suite))
         discovered = [case.id() for case in cases(tests)]
+        shared_fixtures({type(case) for case in cases(tests)})
         for case in cases(tests):
             require_body(case)
         result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
