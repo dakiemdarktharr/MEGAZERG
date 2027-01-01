@@ -458,6 +458,98 @@ class Gate(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(json.loads(p.stdout)['verdict'], 'PASS')
 
+    def test_dynamic_shared_fixtures(self):
+        sources = {
+            'a': """
+                class T(unittest.TestCase):
+                    @classmethod
+                    def setUpClass(cls): cls.tearDownClass = cls.release
+                    @classmethod
+                    async def release(cls): raise AssertionError('cleanup has failed')
+                    def test_a(self): pass
+                def tearDownModule():
+                    import test_b
+                    test_b.setUpModule = test_b.prepare
+            """,
+            'b': """
+                def prepare(): yield 1
+                class T(unittest.TestCase):
+                    def test_a(self): pass
+            """,
+            'c': """
+                def setUpModule(): T.setUpClass = staticmethod(prepare)
+                def prepare(): yield 1
+                class T(unittest.TestCase):
+                    def test_a(self): pass
+            """,
+            'd': """
+                def setUpModule():
+                    global tearDownModule
+                    tearDownModule = release
+                def release(): yield 1
+                class T(unittest.TestCase):
+                    def test_a(self): pass
+            """,
+            'e': """
+                class T(unittest.TestCase):
+                    def test_a(self):
+                        type(self).tearDownClass = classmethod(release)
+                def release(cls): yield 1
+            """,
+        }
+        ids = [f'test_{k}.T.test_a' for k in sources]
+        with tempfile.TemporaryDirectory() as tmp:
+            for key, source in sources.items():
+                Path(tmp, f'test_{key}.py').write_text('import unittest\n' + textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text(json.dumps(dict(required=ids)))
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            receipt = json.loads(p.stdout)
+            self.assertEqual(receipt['verdict'], 'FAIL')
+            self.assertEqual(receipt['counts']['not_run'], 2)
+            self.assertEqual(receipt['counts']['errors'], 5)
+            self.assertEqual(receipt['outcomes'], {
+                'test_a.T.test_a': 'passed', 'tearDownClass (test_a.T)': 'error',
+                'setUpModule (test_b)': 'error', 'setUpClass (test_c.T)': 'error',
+                'test_d.T.test_a': 'passed', 'tearDownModule (test_d)': 'error',
+                'test_e.T.test_a': 'passed', 'tearDownClass (test_e.T)': 'error',
+            })
+            self.assertEqual(p.stderr.count('AssertionError: unexecuted coroutine or generator'), 5)
+            self.assertNotIn('was never awaited', p.stderr)
+
+    def test_dynamic_shared_fixture_order(self):
+        source = """
+            import unittest
+            calls = []
+            def setUpModule():
+                calls.append('module')
+                T.setUpClass = classmethod(prepare)
+            def prepare(cls):
+                assert cls is T
+                calls.append('class')
+                cls.tearDownClass = cls.release
+            class T(unittest.TestCase):
+                def test_a(self): calls.append('test')
+                @classmethod
+                def release(cls):
+                    assert cls is T
+                    calls.append('release')
+                    global tearDownModule
+                    tearDownModule = finish
+            def finish():
+                assert calls == ['module', 'class', 'test', 'release'], calls
+                print('finished in order')
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text('{"required":["test_sample.T.test_a"]}')
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(json.loads(p.stdout)['verdict'], 'PASS')
+            self.assertEqual(p.stderr.count('finished in order'), 1)
+
     def test_deferred_shared_fixtures(self):
         for hook in ('setUpClass', 'tearDownClass', 'setUpModule', 'tearDownModule'):
             with self.subTest(hook=hook), tempfile.TemporaryDirectory() as tmp:

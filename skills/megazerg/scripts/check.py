@@ -166,8 +166,16 @@ def require_body(case):
     case._callTestMethod = run_test
 
 
+def fixture_lookup(owner, name, *default):
+    """Check the bound hook selected by TestSuite, even if an earlier fixture replaced it."""
+    hook = getattr(owner, name, *default)
+    if name in ('setUpModule', 'tearDownModule', 'setUpClass', 'tearDownClass') and callable(hook):
+        return checked_call(hook, AssertionError)
+    return hook
+
+
 def shared_fixtures(classes):
-    """Wrap each shared hook once in this disposable worker. Preserve classmethod binding."""
+    """Also guard hooks called directly, for example through super().setUpClass()."""
     # The module and class cleanup runners discard return values directly.
     unittest.case._module_cleanups = CheckedCleanups(unittest.case._module_cleanups)
     for cls in classes:
@@ -311,7 +319,10 @@ def execute(suite, result_file):
         shared_fixtures({type(case) for case in cases(tests)})
         for case in cases(tests):
             require_body(case)
-        result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
+        # TestSuite looks up shared hooks with getattr immediately before calling
+        # them. Scope the lookup to unittest.suite in this worker, leaving builtins alone.
+        with patch.object(unittest.suite, 'getattr', fixture_lookup, create=True):
+            result = unittest.TextTestRunner(sys.stderr, verbosity=2, resultclass=Outcomes).run(tests)
     except SystemExit as e:
         # unittest lets this through from module and class fixtures, even after a failure.
         raise ValueError(f'a fixture stopped the run with SystemExit({e.code})') from None

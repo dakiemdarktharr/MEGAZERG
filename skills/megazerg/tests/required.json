@@ -7,6 +7,8 @@
     "test_check.Gate.test_deferred_fixtures_and_function",
     "test_check.Gate.test_deferred_shared_fixtures",
     "test_check.Gate.test_duplicate_manifest_keys",
+    "test_check.Gate.test_dynamic_shared_fixture_order",
+    "test_check.Gate.test_dynamic_shared_fixtures",
     "test_check.Gate.test_early_end_is_not_a_pass",
     "test_check.Gate.test_early_exit_cannot_supply_result",
     "test_check.Gate.test_early_exit_stops_descendants",

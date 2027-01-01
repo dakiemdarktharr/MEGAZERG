@@ -36,7 +36,10 @@ For the example's build task, a RUNNING packet contains these fields (excerpt wi
 ~~~
 
 Read each prerequisite digest from `inputs[task_id].sha256`. In VERIFYING, use the top-level `sha256` for the proof and `spec.check` for the exact rubric. The token comes from `records[task_id].token` in the claim response.
- The checker inspects this exact version and creates a new proof file, for example proof-1.json. Use task, token, sha256 and check exactly as recorded in the ledger and plan. Replace the illustrative observations only with actually observed facts.
+
+The coordinator keeps the claim token private. The checker inspects this exact version and returns their identity, method, observations, limitations and verdict to the coordinator.
+
+The coordinator creates a new proof file, for example proof-1.json. Use task, token, sha256 and check exactly as recorded in the ledger and plan. Record the checker’s findings and verdict faithfully, including any limitations in observed.
 
 ~~~json
 {
