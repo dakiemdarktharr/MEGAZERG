@@ -560,6 +560,30 @@ class Ledger(unittest.TestCase):
         self.store()
         command('validate', 'plan.json')
 
+    def test_exit_only_process_messages(self):
+        messages = ('Process finished with exit code 0', 'Process exited with error code 1',
+                    'Process finished with exit code -1 (0xFFFFFFFF)')
+        for i, message in enumerate(messages):
+            with self.subTest(message=message):
+                def run(op, *args):
+                    return swarm.execute(f'exit{i}', op, args)
+                run('init', 'plan.json')
+                token = run('claim', 'schema', 'writer')['records']['schema']['token']
+                Path('schema.txt').write_text('schema')
+                sha = run('submit', 'schema', token)['records']['schema']['sha256']
+                proof = dict(task='schema', token=token, sha256=sha, check='contains exactly schema',
+                             checker='other', method='read', observed=message, verdict='PASS')
+                path = Path(f'proof{i}.json')
+                path.write_text(json.dumps(proof))
+                with self.assertRaisesRegex(ValueError, 'state what was seen'):
+                    run('verify', 'schema', token, path.name)
+                self.assertEqual(run('status')['summary']['schema'], 'VERIFYING')
+                proof['observed'] = '3 rows; exit code 0'
+                path.write_text(json.dumps(proof))
+                self.assertEqual(run('verify', 'schema', token, path.name)['summary']['schema'], 'VERIFIED')
+        for text in ('Error code 42', 'Returned status code 404', 'Exit status 0, error code 42'):
+            self.assertTrue(swarm.specific(text))
+
     def test_exit_status_preserves_measurements(self):
         for text in ('Error code 42', '2 tests passed, 0 failed', '8'):
             for mixed in (f'{text}, exit status 0', f'Exit code 1; {text}', f'{text} and rc=1'):

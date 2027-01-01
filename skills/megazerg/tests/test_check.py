@@ -333,6 +333,54 @@ class Gate(unittest.TestCase):
             for name in ids:
                 self.assertIn(receipt['outcomes'][name], ('failed', 'error'))
 
+    def test_cleanup_bodies_must_run(self):
+        for kind, registration in (
+            ('case', 'self.addCleanup(self.cleanup)'),
+            ('class', 'self.addClassCleanup(self.generator)'),
+            ('module', 'unittest.addModuleCleanup(self.generator)'),
+            ('async', 'self.addAsyncCleanup(lambda: self.cleanup())'),
+        ):
+            base = 'IsolatedAsyncioTestCase' if kind == 'async' else 'TestCase'
+            source = f"""
+                import unittest
+                class T(unittest.{base}):
+                    async def cleanup(self): self.fail()
+                    def generator(self): yield self.fail()
+                    def test_a(self): {registration}
+            """
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+                Path(tmp, 'required.json').write_text('{"required":["test_sample.T.test_a"]}')
+                p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertEqual(json.loads(p.stdout)['verdict'], 'FAIL')
+                self.assertIn('unexecuted coroutine or generator', p.stderr)
+
+    def test_valid_cleanups_execute(self):
+        source = """
+            import unittest
+            calls = []
+            def check_order():
+                if calls != ['async', 'sync', 'class', 'module']:
+                    raise AssertionError(calls)
+            class T(unittest.IsolatedAsyncioTestCase):
+                async def cleanup(self, value): calls.append(value)
+                def test_a(self):
+                    unittest.addModuleCleanup(check_order)
+                    unittest.addModuleCleanup(calls.append, 'module')
+                    self.addClassCleanup(calls.append, 'class')
+                    self.addCleanup(calls.append, 'sync')
+                    self.addAsyncCleanup(self.cleanup, value='async')
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'test_sample.py').write_text(textwrap.dedent(source))
+            Path(tmp, 'required.json').write_text('{"required":["test_sample.T.test_a"]}')
+            p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(json.loads(p.stdout)['verdict'], 'PASS')
+
     def test_deferred_shared_fixtures(self):
         for hook in ('setUpClass', 'tearDownClass', 'setUpModule', 'tearDownModule'):
             with self.subTest(hook=hook), tempfile.TemporaryDirectory() as tmp:

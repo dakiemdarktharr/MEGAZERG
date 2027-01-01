@@ -147,10 +147,11 @@ successful successfully suite test tested tests the this true unit valid verifie
 works yes zero""".split())
 # An exit status. Other codes, such as an HTTP status, can be the thing under test.
 EXIT_STATUS = re.compile(
-    r'\b(?:(?:non zero|nonzero) )?(?:exit|exited|exits|exitcode|returncode|rc|return status|return code'
+    r'\b(?:process (?:finished|ended|terminated) with )?(?:(?:non zero|nonzero) )?'
+    r'(?:exit|exited|exits|exitcode|returncode|rc|return status|return code'
     r'|returned code|(?:process|command) returned)'
-    r'\b(?: (?:with|status|code|of|is|was|non|zero|nonzero)\b)*'
-    r'(?: (?:0x[0-9a-f]+|\d+)\b(?: (?:code|status) (?:0x[0-9a-f]+|\d+)\b)*)?')
+    r'\b(?: (?:with error|with|status|code|of|is|was|non|zero|nonzero)\b)*'
+    r'(?: (?:0x[0-9a-f]+|\d+)\b(?: (?:code|status) (?:0x[0-9a-f]+|\d+)\b)*(?: 0x[0-9a-f]+\b)?)?')
 
 
 def specific(text):

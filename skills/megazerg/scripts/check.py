@@ -106,11 +106,23 @@ def checked_call(method, failure, *, asynchronous=False):
     return called
 
 
+class CheckedCleanups(list):
+    """Wrap each callback as unittest pops it, including cleanups registered by another cleanup."""
+    def __init__(self, stack, *, asynchronous=False):
+        super().__init__(stack)
+        self.asynchronous = asynchronous
+
+    def pop(self, index=-1):
+        callback, args, kwargs = super().pop(index)
+        return checked_call(callback, AssertionError, asynchronous=self.asynchronous), args, kwargs
+
+
 def require_body(case):
     name = getattr(case, '_testMethodName', None)
     if not name:
         return
     asynchronous = isinstance(case, unittest.IsolatedAsyncioTestCase)
+    case._cleanups = CheckedCleanups(case._cleanups, asynchronous=asynchronous)
     callbacks = [name, 'setUp', 'tearDown']
     if asynchronous:
         callbacks.extend(('asyncSetUp', 'asyncTearDown'))
@@ -126,6 +138,11 @@ def require_body(case):
 
 def shared_fixtures(classes):
     """Wrap each shared hook once in this disposable worker. Preserve classmethod binding."""
+    # The module and class cleanup runners discard return values directly.
+    unittest.case._module_cleanups = CheckedCleanups(unittest.case._module_cleanups)
+    for cls in classes:
+        if hasattr(cls, '_class_cleanups'):
+            cls._class_cleanups = CheckedCleanups(cls._class_cleanups)
     for base in {base for cls in classes for base in cls.__mro__} - {object, unittest.TestCase}:
         for name in ('setUpClass', 'tearDownClass'):
             hook = vars(base).get(name)

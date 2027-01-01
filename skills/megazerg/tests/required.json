@@ -2,6 +2,7 @@
   "required": [
     "test_check.Gate.test_body_that_never_runs",
     "test_check.Gate.test_child_output_stays_out_of_the_receipt",
+    "test_check.Gate.test_cleanup_bodies_must_run",
     "test_check.Gate.test_deferred_fixtures_and_function",
     "test_check.Gate.test_deferred_shared_fixtures",
     "test_check.Gate.test_duplicate_manifest_keys",
@@ -24,6 +25,7 @@
     "test_check.Gate.test_skips",
     "test_check.Gate.test_stale_bytecode",
     "test_check.Gate.test_supervisor_kill_stops_tree",
+    "test_check.Gate.test_valid_cleanups_execute",
     "test_check.Gate.test_zero_tests",
     "test_cli.Cli.test_ambiguous_evidence",
     "test_cli.Cli.test_bad_evidence_fields",
@@ -38,6 +40,7 @@
     "test_workflow.Ledger.test_deadline",
     "test_workflow.Ledger.test_each_file_is_hashed_once_per_command",
     "test_workflow.Ledger.test_evidence_cannot_cross_attempts",
+    "test_workflow.Ledger.test_exit_only_process_messages",
     "test_workflow.Ledger.test_exit_status_only",
     "test_workflow.Ledger.test_exit_status_preserves_measurements",
     "test_workflow.Ledger.test_full_and_stale",
