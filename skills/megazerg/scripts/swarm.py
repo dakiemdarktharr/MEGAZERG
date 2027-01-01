@@ -35,6 +35,23 @@ def check_windows_output(path, drive):
         require(not os.path.abspath(prefix).startswith('\\\\.\\'), 'Windows output refers to a device')
 
 
+def windows_component_limit(directory):
+    """Query the local volume containing an existing directory. Never guess a limit."""
+    if os.name != 'nt':
+        return None
+    location = os.path.abspath(directory)
+    if location.startswith('\\\\'):
+        return None
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    volume = ctypes.create_unicode_buffer(len(location) * 2 + 2)
+    maximum = ctypes.c_ulong()
+    if (kernel.GetVolumePathNameW(location, volume, len(volume))
+            and kernel.GetVolumeInformationW(volume.value, None, 0, None, ctypes.byref(maximum), None, None, 0)):
+        return maximum.value or None
+    return None
+
+
 def local(name, *, output=False):
     require(isinstance(name, str) and name and not any(c in name for c in ':\\\0'),
             'relative path with forward slashes required')
@@ -130,6 +147,7 @@ def validate(plan, source=None):
     for key in ('workers', 'attempts', 'minutes'):
         require(type(plan.get(key)) is int and 0 < plan[key] <= 100000, key)
     outputs = []
+    limits = {}
     for name, spec in tasks.items():
         require(valid_id(name) and isinstance(spec, dict), 'task')
         require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
@@ -138,6 +156,14 @@ def validate(plan, source=None):
         for parent in path.parents:
             if parent.exists():
                 require(parent.is_dir(), 'output parent is not a directory')
+                if parent not in limits:
+                    limits[parent] = windows_component_limit(parent)
+                limit = limits[parent]
+                if limit:
+                    # A mount point's own name belongs to the enclosing volume.
+                    for part in path.relative_to(parent).parts:
+                        require(len(part.encode('utf-16-le')) // 2 <= limit,
+                                f'output component exceeds {limit} UTF-16 units')
                 break
         out = path.as_posix().casefold()
         require(not out.startswith('.swarm/') and out != '.swarm', 'state output')

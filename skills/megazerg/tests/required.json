@@ -56,7 +56,9 @@
     "test_workflow.Ledger.test_one_file_cannot_have_two_paths",
     "test_workflow.Ledger.test_order",
     "test_workflow.Ledger.test_output_character_groups",
+    "test_workflow.Ledger.test_output_component_limit",
     "test_workflow.Ledger.test_output_device_aliases",
+    "test_workflow.Ledger.test_output_limit_uses_existing_parent",
     "test_workflow.Ledger.test_output_names_before_and_after_mkdir",
     "test_workflow.Ledger.test_overlapping_outputs",
     "test_workflow.Ledger.test_plan_is_not_an_output",
@@ -85,9 +87,11 @@
     "test_workflow.Ledger.test_trials_unterminated_row",
     "test_workflow.Ledger.test_unc_uses_existing_path_rules",
     "test_workflow.Ledger.test_unknown_task",
+    "test_workflow.Ledger.test_unknown_volume_does_not_impose_a_length",
     "test_workflow.Ledger.test_unreadable_file_is_not_repaired",
     "test_workflow.Ledger.test_untyped_legacy_candidate",
     "test_workflow.Ledger.test_verified_bytes_match_proof",
+    "test_workflow.Ledger.test_volume_limit_preflight",
     "test_workflow.Ledger.test_workspace_alias"
   ],
   "may_skip": [

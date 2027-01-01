@@ -603,6 +603,74 @@ class Ledger(unittest.TestCase):
             for name in ('fresh/raw/NUL', 'fresh/raw/sales?.csv'):
                 swarm.check_windows_output(Path(name), r'\\server\share')
 
+    def test_volume_limit_preflight(self):
+        if os.name != 'nt':
+            self.assertIsNone(swarm.windows_component_limit(Path('.')))
+            return
+        import ctypes
+        # Read the test workspace volume independently of the ledger.
+        kernel = ctypes.windll.kernel32
+        volume = ctypes.create_unicode_buffer(len(str(Path.cwd())) * 2 + 2)
+        maximum = ctypes.c_ulong()
+        self.assertTrue(kernel.GetVolumePathNameW(str(Path.cwd()), volume, len(volume)))
+        self.assertTrue(kernel.GetVolumeInformationW(volume.value, None, 0, None,
+                                                     ctypes.byref(maximum), None, None, 0))
+        n = maximum.value
+        self.assertGreater(n, 0)
+        for name in ('y'*n, 'a'*(n//2) + '/' + 'b'*(n - n//2)):
+            self.plan['tasks']['schema']['output'] = name
+            swarm.validate(self.plan)
+        for name in ('y'*(n+1), 'z'*(n+1) + '/report.csv', 'a'*(n-1) + '\U0001f331'):
+            self.plan['tasks']['schema']['output'] = name
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'component'):
+                swarm.validate(self.plan)
+
+    def test_unknown_volume_does_not_impose_a_length(self):
+        if os.name == 'nt':
+            with patch('ctypes.windll.kernel32.GetVolumePathNameW', return_value=0) as lookup:
+                self.assertIsNone(swarm.windows_component_limit(Path('.')))
+                lookup.assert_called_once()
+                lookup.reset_mock()
+                with patch('swarm.os.path.abspath', return_value=r'\\server\share\workspace'):
+                    self.assertIsNone(swarm.windows_component_limit(Path('.')))
+                lookup.assert_not_called()
+        self.plan['tasks']['schema']['output'] = 'a'*120 + '/' + 'b'*135
+        with patch('swarm.windows_component_limit', return_value=None):
+            swarm.validate(self.plan)
+
+    def test_output_component_limit(self):
+        # A small synthetic limit exercises the same boundary on all CI hosts.
+        original = command('status')
+        with patch('swarm.windows_component_limit', create=True, return_value=12):
+            for i, name in enumerate(('y'*9 + '.csv', 'z'*13 + '/report.csv', 'fresh/' + 'a'*11 + '\U0001f331')):
+                self.plan['tasks']['schema']['output'] = name
+                self.store()
+                run = f'long{i}'
+                for op in ('validate', 'init', 'steer'):
+                    with self.subTest(i=i, op=op), self.assertRaisesRegex(ValueError, 'component'):
+                        swarm.execute('demo' if op == 'steer' else run, op, ['plan.json'])
+                with self.subTest(i=i):
+                    self.assertFalse(Path(f'.swarm/{run}.sqlite').exists())
+                    self.assertEqual(command('status'), original)
+            for name in ('y'*8 + '.csv', 'z'*12 + '/' + 'a'*12, 'fresh/' + 'a'*10 + '\U0001f331'):
+                self.plan['tasks']['schema']['output'] = name
+                self.store()
+                command('validate', 'plan.json')
+            self.assertIn('schema', command('steer', 'plan.json')['ready'])
+
+    def test_output_limit_uses_existing_parent(self):
+        # A mounted volume can have a smaller limit than its enclosing workspace.
+        mount = Path('long-mount-name')
+        mount.mkdir()
+        def limit(parent):
+            return 8 if parent == mount else 32
+        with patch('swarm.windows_component_limit', create=True, side_effect=limit):
+            self.plan['tasks']['schema']['output'] = 'long-mount-name/new/12345678'
+            swarm.validate(self.plan)
+            self.plan['tasks']['schema']['output'] += '9'
+            with self.assertRaisesRegex(ValueError, 'component'):
+                swarm.validate(self.plan)
+
     def test_impossible_output_paths(self):
         Path('existing').mkdir()
         Path('regular').write_text('other data')
