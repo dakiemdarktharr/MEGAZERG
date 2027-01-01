@@ -139,6 +139,52 @@ class Gate(unittest.TestCase):
                 if pending:
                     self.assertIn(key, ' '.join(receipt['problems']))
 
+    def test_expected_failure_with_skip_in_same_case(self):
+        source = """
+            def test_good(self): pass
+            @unittest.expectedFailure
+            def test_cleanup(self):
+                self.addCleanup(self.skipTest, 'optional')
+                self.fail('expected')
+            @unittest.expectedFailure
+            def test_sub(self):
+                with self.subTest(n=1): self.skipTest('optional')
+                with self.subTest(n=2): self.fail('expected')
+        """
+        names = ['test_good', 'test_cleanup', 'test_sub']
+        for flags in ([], ['--no-skips']):
+            with self.subTest(flags=flags):
+                p, receipt = self.check(source, names, *flags, may_skip=names[1:])
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertEqual(receipt['verdict'], 'FAIL')
+                self.assertEqual(receipt['outcomes'], {'test_sample.T.test_good': 'passed',
+                                                       'test_sample.T.test_cleanup': 'expected_failure',
+                                                       'test_sample.T.test_sub': 'expected_failure'})
+                counts = receipt['counts']
+                self.assertEqual((counts['executed'], counts['expected_failures'], counts['skipped']), (3, 2, 0))
+                self.assertEqual(receipt['skipped'], [])
+
+        # A decorator alone is not evidence that an expected failure occurred.
+        skips = """
+            def test_good(self): pass
+            @unittest.skip('optional')
+            @unittest.expectedFailure
+            def test_before(self): self.fail()
+            @unittest.expectedFailure
+            def test_body(self): self.skipTest('optional')
+            @unittest.expectedFailure
+            def test_sub(self):
+                with self.subTest(n=1): self.skipTest('optional')
+                with self.subTest(n=2): self.assertTrue(True)
+        """
+        names = ['test_good', 'test_before', 'test_body', 'test_sub']
+        for flags, code in (([], 0), (['--no-skips'], 1)):
+            with self.subTest(skips=flags):
+                p, receipt = self.check(skips, names, *flags, may_skip=names[1:])
+                self.assertEqual(p.returncode, code, p.stderr)
+                counts = receipt['counts']
+                self.assertEqual((counts['passed'], counts['expected_failures'], counts['skipped']), (1, 0, 3))
+
     def test_repeated_id_with_permitted_skip(self):
         source = """
             import unittest

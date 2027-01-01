@@ -147,6 +147,13 @@ def require_body(case):
     def phase(call, *callbacks, following=None):
         @functools.wraps(call)
         def run(*args):
+            if callbacks[0] in ('tearDown', 'asyncTearDown'):
+                # A skipped subtest or cleanup can suppress addExpectedFailure.
+                # Preserve the actual exception unittest captured in the body
+                # before it clears the outcome, without inferring one from a decorator.
+                outcome = getattr(case, '_outcome', None)
+                if getattr(outcome, 'expectedFailure', None) is not None and isinstance(outcome.result, Outcomes):
+                    outcome.result.note(case, 'expected_failure')
             with contextlib.ExitStack() as stack:
                 def wrap(key, after=None):
                     method = getattr(case, key, None)

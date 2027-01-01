@@ -13,6 +13,7 @@
     "test_check.Gate.test_early_end_is_not_a_pass",
     "test_check.Gate.test_early_exit_cannot_supply_result",
     "test_check.Gate.test_early_exit_stops_descendants",
+    "test_check.Gate.test_expected_failure_with_skip_in_same_case",
     "test_check.Gate.test_external_manifest_changed",
     "test_check.Gate.test_failures",
     "test_check.Gate.test_fingerprint_order",
