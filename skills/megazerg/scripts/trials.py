@@ -76,8 +76,9 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     path = Path(log)
     initial = {'baseline': baseline, 'budget': budget, 'improvement': improvement}
     if not path.exists():
+        header_line = json.dumps(initial)
         with path.open('x') as f:
-            f.write(json.dumps(initial)+'\n')
+            f.write(header_line+'\n')
     contents = path.read_text()
     header, *rows = (json.loads(line, object_pairs_hook=unique) for line in contents.splitlines())
     separator = '' if contents.endswith('\n') else '\n'
@@ -113,6 +114,9 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
             value, valid = measure(copy.deepcopy(candidate))
             if not metric(value):
                 raise ValueError('invalid measurement')
+            # A positive integer can exceed Python's decimal digit limit.
+            # Check it before accepting a result so the attempt still counts.
+            json.dumps(value)
             decision = 'DISCARD'
             if valid is True and improves(value, best[1]):
                 decision = 'KEEP'

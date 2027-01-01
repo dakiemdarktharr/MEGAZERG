@@ -935,6 +935,56 @@ class Ledger(unittest.TestCase):
                 self.assertEqual(calls, [])
                 self.assertEqual(path.read_bytes(), original)
 
+    def test_trials_metric_digit_limit(self):
+        limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+        large = 10 ** (limit or 4300)
+        boundary = large // 10
+        for i, (value, valid) in enumerate(((large, True), (large * 10, False),
+                                            (boundary, True), (-large, True))):
+            with self.subTest(i=i):
+                path = Path(f'log{i}')
+                calls = []
+                def evaluate(k):
+                    calls.append(k)
+                    return value, valid
+                for _ in range(2):
+                    self.assertEqual(trials.run(path, 100, ['A', 'B'], evaluate, budget=1),
+                                     ('baseline', 100))
+                self.assertEqual(calls, ['A'])
+                header, row = map(json.loads, path.read_text().splitlines())
+                self.assertEqual(header['budget'], 1)
+                crash = value < 0 or (limit and value >= large)
+                self.assertEqual(row['candidate'], 'A')
+                self.assertEqual(row['decision'], 'CRASH' if crash else 'DISCARD')
+                self.assertEqual(row['value'], None if crash else value)
+
+        calls = []
+        def measure(k):
+            calls.append(k)
+            return (large if k == 'B' else 80, True)
+        for grid in ('A', 'ABC', 'ABC'):
+            self.assertEqual(trials.run('resume', 100, grid, measure, budget=2), ('A', 80))
+        self.assertEqual(calls, ['A', 'B'])
+
+    def test_trials_header_digit_limit(self):
+        limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+        large = 10 ** (limit or 4300)
+        for field in ('baseline', 'budget'):
+            with self.subTest(field=field):
+                path = Path(field)
+                params = dict(baseline=100, budget=1)
+                if limit:
+                    params[field] = large
+                    calls = []
+                    with self.assertRaises(ValueError):
+                        trials.run(path, candidates=['A'], measure=calls.append, **params)
+                    self.assertEqual(calls, [])
+                    self.assertFalse(path.exists())
+                params[field] = large // 10
+                for _ in range(2):
+                    self.assertEqual(trials.run(path, candidates=['A'], measure=lambda k: (80, True),
+                                                **params), ('A', 80))
+
     def test_trials_strict_gain(self):
         for i, (base, value) in enumerate(((100, 95.000000001), (1.2, 1.14))):
             with self.subTest(value=value):
