@@ -196,6 +196,57 @@ class Gate(unittest.TestCase):
                     self.assertEqual(problems, '')
                 self.assertEqual('no effective passes' in problems, counts['passed'] == 0)
 
+    def test_retries_cannot_replace_another_case(self):
+        source = """
+            import unittest
+            class T(unittest.TestCase):
+                def test_a(self):
+                    print('\\nran', self.n, flush=True)
+                    self.assertEqual(self.n, 1)
+                def run(self, result):
+                    super().run(result)
+                    if self.n == 1:
+                        if RETRY:
+                            if RETRY == 'fail': self.n = 2
+                            super().run(result)
+                        if STOP: result.stop()
+                    return result
+
+            def load_tests(loader, tests, pattern):
+                first, second = T('test_a'), T('test_a')
+                first.n, second.n = 1, 2
+                return unittest.TestSuite(CASES)
+        """
+        key = 'test_pair.T.test_a'
+        for cases, retry, stop, outcome, missing, calls in (
+            ('[first, second]', True, True, 'passed', 1, [1, 1]),
+            ('[first, second]', False, True, 'passed', 1, [1]),
+            ('[first, second]', False, False, 'failed', 0, [1, 2]),
+            ('[first, second]', True, False, 'failed', 0, [1, 1, 2]),
+            ('[first, first]', False, False, 'passed', 0, [1, 1]),
+            ('[first]', 'fail', False, 'failed', 0, [1, 2]),
+            ('[first, first, second]', True, True, 'passed', 1, [1, 1]),
+        ):
+            with self.subTest(cases=cases, retry=retry, stop=stop), tempfile.TemporaryDirectory() as tmp:
+                code = textwrap.dedent(source).replace('CASES', cases)
+                code = code.replace('RETRY', repr(retry)).replace('STOP', str(stop))
+                Path(tmp, 'test_pair.py').write_text(code)
+                Path(tmp, 'required.json').write_text(json.dumps(dict(required=[key])))
+                p = subprocess.run([sys.executable, '-B', str(CHECK), '--suite', tmp, '--no-skips'],
+                                   capture_output=True, text=True, timeout=60)
+                receipt = json.loads(p.stdout)
+                self.assertEqual([int(line[-1]) for line in p.stderr.splitlines() if line.startswith('ran ')], calls)
+                fail = bool(missing or outcome != 'passed')
+                self.assertEqual(p.returncode, int(fail), p.stderr)
+                self.assertEqual(receipt['verdict'], 'FAIL' if fail else 'PASS')
+                self.assertEqual(receipt['outcomes'], {key: outcome})
+                counts = receipt['counts']
+                self.assertEqual(counts['not_run'], missing)
+                self.assertEqual(counts['executed'] + missing, counts['discovered'])
+                self.assertEqual(counts['failed'], int(outcome == 'failed'))
+                if missing:
+                    self.assertIn(key, ' '.join(receipt['problems']))
+
     def test_zero_tests(self):
         self.assertEqual(self.rejected(None, ['test_a'], reason='no tests discovered')['discovered'], 0)
         p, receipt = self.check('def test_a(self): pass', [])

@@ -36,6 +36,10 @@ def candidate_types(value, mutable=None):
     # JSON silently converts subclasses such as IntEnum into their base types.
     if value is not None and type(value) not in (str, int, float, bool):
         raise TypeError('unsupported candidate type')
+    # JSON decoding combines adjacent UTF-16 surrogate code points into a
+    # single character. Reject a changed string before it can share a score.
+    if type(value) is str and json.loads(json.dumps(value)) != value:
+        raise ValueError('candidate string changes during JSON round trip')
     return None
 
 

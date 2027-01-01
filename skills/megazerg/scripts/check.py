@@ -11,7 +11,7 @@ complete result from a child that ended normally. Tests run with the user's
 permissions and must be trusted. Process supervision is not a sandbox.
 """
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import contextlib
 import functools
 import hashlib
@@ -40,7 +40,7 @@ class Outcomes(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.seen = {}
-        self.completed = []
+        self.completed = defaultdict(list)
         self.current = None
 
     def startTest(self, test):
@@ -86,7 +86,7 @@ class Outcomes(unittest.TextTestResult):
         super().stopTest(test)
         if self.current is None:
             self.note(test, 'error')
-        self.completed.append((test.id(), self.current))
+        self.completed[id(test), test.id()].append(self.current)
 
 
 def cases(suite):
@@ -336,9 +336,13 @@ def execute(suite, result_file):
         # -B suppresses writes but still loads stale bytecode. Use an empty cache.
         sys.pycache_prefix = str(Path(tempfile.gettempdir()) / f'megazerg-{os.getpid()}-nocache')
         tests = unittest.TestLoader().discover(str(suite))
-        discovered = [case.id() for case in cases(tests)]
-        shared_fixtures({type(case) for case in cases(tests)})
-        for case in cases(tests):
+        # Hold the discovered objects until the run ends so their identities
+        # cannot be reused when unittest releases completed cases.
+        items = list(cases(tests))
+        discovered = [case.id() for case in items]
+        slots = Counter((id(case), key) for case, key in zip(items, discovered))
+        shared_fixtures({type(case) for case in items})
+        for case in {id(item): item for item in items}.values():
             require_body(case)
         # TestSuite looks up shared hooks with getattr immediately before calling
         # them. Scope the lookup to unittest.suite in this worker, leaving builtins alone.
@@ -347,7 +351,15 @@ def execute(suite, result_file):
     except SystemExit as e:
         # unittest lets this through from module and class fixtures, even after a failure.
         raise ValueError(f'a fixture stopped the run with SystemExit({e.code})') from None
-    json.dump(dict(discovered=discovered, seen=result.seen, completed=result.completed,
+    # A suite may register one object several times. Extra retries of it
+    # cannot fill another object's slot, even if both report the same test ID.
+    completed = []
+    for slot, limit in slots.items():
+        outcomes = result.completed[slot]
+        if len(outcomes) > limit:
+            outcomes[limit-1:] = [max(outcomes[limit-1:], key=RANK.index)]
+        completed.extend((slot[1], outcome) for outcome in outcomes)
+    json.dump(dict(discovered=discovered, seen=result.seen, completed=completed,
                    successful=result.wasSuccessful()), result_file)
 
 

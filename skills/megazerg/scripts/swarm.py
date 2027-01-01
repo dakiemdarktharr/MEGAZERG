@@ -206,9 +206,9 @@ works yes zero""".split())
 # An exit status. Other codes, such as an HTTP status, can be the thing under test.
 PROCESS_END = r'process (?:finished|ended|terminated) with'
 EXIT_STATUS = re.compile(
-    rf'\b(?:{PROCESS_END} (?:code|status)|(?:{PROCESS_END} )?(?:(?:non zero|nonzero) )?'
+    rf'\b(?:{PROCESS_END} (?:error code|code|status)|(?:{PROCESS_END} )?(?:(?:non zero|nonzero) )?'
     r'(?:exit|exited|exits|exitcode|returncode|rc|return status|return code'
-    r'|returned code|(?:process|command) returned))'
+    r'|returned code|(?:process|command) returned(?: error code)?))'
     r'\b(?: (?:with error|with|status|code|of|is|was|non|zero|nonzero)\b)*'
     r'(?: (?:0x[0-9a-f]+|\d+)\b(?: (?:code|status) (?:0x[0-9a-f]+|\d+)\b)*(?: 0x[0-9a-f]+\b)?)?')
 

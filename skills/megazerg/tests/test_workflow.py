@@ -554,6 +554,33 @@ class Ledger(unittest.TestCase):
         self.assertEqual(trials.run('tuple', 100, [[immutable] * 2], lambda c: (80, True)),
                          ([immutable, immutable], 80))
 
+    def test_trials_require_lossless_strings(self):
+        # An input assembled one UTF-16 code unit at a time differs from the
+        # scalar character even though the default JSON encoder writes the same bytes.
+        scalar = '\U0001f603'
+        raw = scalar.encode('utf-16-le')
+        units = ''.join(chr(int.from_bytes(raw[i:i+2], 'little')) for i in range(0, len(raw), 2))
+        self.assertNotEqual(units, scalar)
+        self.assertEqual(json.dumps(units), json.dumps(scalar))
+        for i, make in enumerate((lambda s: s, lambda s: {'v': [(s,)]}, lambda s: {s: 1})):
+            with self.subTest(i=i):
+                path = Path(f'unicode{i}')
+                calls = []
+                def measure(c):
+                    calls.append(c)
+                    return (80, True) if c == make(units) else (120, False)
+                with self.assertRaisesRegex(ValueError, 'string'):
+                    trials.run(path, 100, [make(units)], measure)
+                self.assertFalse(path.exists())
+                self.assertEqual(calls, [])
+                for _ in range(2):
+                    self.assertEqual(trials.run(path, 100, [make(scalar)], measure), ('baseline', 100))
+                original = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, 'string'):
+                    trials.run(path, 100, [make(units)], measure)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(calls, [make(scalar)])
+
     def test_trials_reject_lossy_candidate_types(self):
         from collections import OrderedDict, namedtuple
         from enum import IntEnum
@@ -857,7 +884,10 @@ class Ledger(unittest.TestCase):
                     'Process finished with exit code -1 (0xFFFFFFFF)',
                     'Process finished with code 0', 'Process finished with status 1',
                     'Process ended with code 1', 'Process ended with status 0',
-                    'Process terminated with code -1', 'Process terminated with status 1')
+                    'Process terminated with code -1', 'Process terminated with status 1',
+                    'Process finished with error code 1.', 'Process ended with error code 0',
+                    'Process terminated with error code -1 (0xFFFFFFFF)',
+                    'Process returned error code 1.', 'Command returned error code 2')
         for i, message in enumerate(messages):
             with self.subTest(message=message):
                 def run(op, *args):
@@ -882,7 +912,8 @@ class Ledger(unittest.TestCase):
     def test_exit_status_preserves_measurements(self):
         for text in ('HTTP status 200', 'Error code 42', '8 rows', '2 tests passed, 0 failed', '8'):
             for mixed in (f'{text}, exit status 0', f'Exit code 1; {text}', f'{text} and rc=1',
-                          f'{text}, process finished with code 0', f'Process ended with status 1; {text}'):
+                          f'{text}, process finished with code 0', f'Process ended with status 1; {text}',
+                          f'Process finished with error code 1; {text}', f'{text}, process returned error code 1'):
                 with self.subTest(mixed=mixed):
                     self.assertTrue(swarm.specific(mixed))
         for text in ('exit status 0', 'exit status 11', 'exit status 1, rc=2', 'exited with code 0x80',
