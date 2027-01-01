@@ -17,15 +17,22 @@ def metric(value):
     return type(value) in (int, float) and value > 0 and (type(value) is int or math.isfinite(value))
 
 
-def candidate_types(value):
-    """Record the distinctions lost by JSON arrays and object keys."""
+def candidate_types(value, mutable=None):
+    """Record JSON type distinctions and reject shared mutable objects within one candidate."""
+    if mutable is None:
+        mutable = set()
+    # deepcopy preserves aliases during measurement, but the trial log is a tree.
+    if type(value) in (dict, list):
+        if id(value) in mutable:
+            raise ValueError('shared mutable candidate value')
+        mutable.add(id(value))
     if type(value) in (list, tuple):
-        return [type(value).__name__, [candidate_types(item) for item in value]]
+        return [type(value).__name__, [candidate_types(item, mutable) for item in value]]
     if type(value) is dict:
         # Encoding the key itself keeps the integer 1 distinct from the string "1".
         for key in value:
-            candidate_types(key)
-        return {json.dumps(key): candidate_types(item) for key, item in value.items()}
+            candidate_types(key, mutable)
+        return {json.dumps(key): candidate_types(item, mutable) for key, item in value.items()}
     # JSON silently converts subclasses such as IntEnum into their base types.
     if value is not None and type(value) not in (str, int, float, bool):
         raise TypeError('unsupported candidate type')
@@ -60,8 +67,8 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
 
     candidates = list(candidates)
     # Check JSON compatibility before measuring any candidate.
-    logged = json.loads(json.dumps(candidates, allow_nan=False), object_pairs_hook=unique)
     types = [candidate_types(c) for c in candidates]
+    logged = json.loads(json.dumps(candidates, allow_nan=False), object_pairs_hook=unique)
     path = Path(log)
     initial = {'baseline': baseline, 'budget': budget, 'improvement': improvement}
     if not path.exists():

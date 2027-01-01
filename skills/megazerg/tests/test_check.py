@@ -139,6 +139,63 @@ class Gate(unittest.TestCase):
                 if pending:
                     self.assertIn(key, ' '.join(receipt['problems']))
 
+    def test_repeated_id_with_permitted_skip(self):
+        source = """
+            import unittest
+            class T(unittest.TestCase):
+                def test_a(self):
+                    if self.n == 2: self.skipTest('optional')
+                    self.assertEqual(self.n, 1)
+
+            class U(unittest.TestCase):
+                def test_b(self): pass
+
+            def load_tests(loader, tests, pattern):
+                suite = unittest.TestSuite()
+                for n in NUMBERS:
+                    if n == 4:
+                        suite.addTest(U('test_b'))
+                        continue
+                    case = T('test_a')
+                    case.n = n
+                    case.__unittest_expecting_failure__ = n == 3
+                    suite.addTest(case)
+                return suite
+        """
+        key = 'test_repeat.T.test_a'
+        for numbers, flags, problem in (
+            ([1, 2], [], None),
+            ([2, 1], [], None),
+            ([1, 2], ['--no-skips'], 'skipped'),
+            ([2, 2], [], 'no effective passes'),
+            ([1, 3, 2], [], 'expected_failure'),
+            ([2, 3, 1], [], 'expected_failure'),
+            ([1, 3, 2, 4], [], 'expected_failure'),
+        ):
+            with self.subTest(numbers=numbers, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, 'test_repeat.py').write_text(textwrap.dedent(source).replace('NUMBERS', repr(numbers)))
+                expected = {key: 'expected_failure' if 3 in numbers else 'skipped'}
+                if 4 in numbers:
+                    expected['test_repeat.U.test_b'] = 'passed'
+                Path(tmp, 'required.json').write_text(json.dumps(dict(required=list(expected), may_skip=[key])))
+                p = subprocess.run([sys.executable, '-I', '-B', str(CHECK), '--suite', tmp, *flags],
+                                   capture_output=True, text=True, timeout=60)
+                receipt = json.loads(p.stdout)
+                self.assertEqual(p.returncode, int(problem is not None), p.stderr)
+                self.assertEqual(receipt['verdict'], 'FAIL' if problem else 'PASS')
+                counts = receipt['counts']
+                self.assertEqual((counts['discovered'], counts['executed'], counts['not_run']),
+                                 (len(numbers), len(numbers) - numbers.count(2), 0))
+                self.assertEqual((counts['passed'], counts['skipped'], counts['expected_failures']),
+                                 (numbers.count(1) + numbers.count(4), numbers.count(2), numbers.count(3)))
+                self.assertEqual(receipt['outcomes'], expected)
+                problems = ' '.join(receipt['problems'])
+                if problem:
+                    self.assertIn(problem, problems)
+                else:
+                    self.assertEqual(problems, '')
+                self.assertEqual('no effective passes' in problems, counts['passed'] == 0)
+
     def test_zero_tests(self):
         self.assertEqual(self.rejected(None, ['test_a'], reason='no tests discovered')['discovered'], 0)
         p, receipt = self.check('def test_a(self): pass', [])

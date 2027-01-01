@@ -30,7 +30,8 @@ from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 # A test can report more than one outcome through subtests. The worst one stands.
-RANK = ('passed', 'expected_failure', 'skipped', 'failed', 'error')
+# A permitted skip must not hide an expected failure under the same ID.
+RANK = ('passed', 'skipped', 'expected_failure', 'failed', 'error')
 # Seconds that an interrupted child gets to clean up, once by itself and once after a signal.
 GRACE = 2
 
@@ -261,7 +262,7 @@ def judge(required, may_skip, discovered, seen, no_skips=False, *, completed=Non
     unlisted = sorted((set(discovered) | set(seen)) - set(required))
     if not discovered:
         problems.append('no tests discovered')
-    elif 'passed' not in seen.values():
+    elif not any(k in expected and outcome == 'passed' for k, outcome in completed):
         problems.append('no effective passes')
     if missing:
         problems.append('required tests not discovered: ' + ', '.join(missing))

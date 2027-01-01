@@ -514,6 +514,46 @@ class Ledger(unittest.TestCase):
                     trials.run(log, 100, [changed], measure)
                 self.assertEqual(calls, [first])
 
+    def test_trials_reject_shared_mutable_values(self):
+        item, parts = {}, []
+        pair = (item,)
+        for i, candidate in enumerate(([item, item], [parts, parts], (pair, pair),
+                                       {'a': [item], 'b': (item,)}, {'a': parts, 'b': {'nested': parts}})):
+            with self.subTest(i=i):
+                calls = []
+                def measure(c):
+                    calls.append(c)
+                    return 80, True
+                path = Path(f'alias{i}')
+                with self.assertRaisesRegex(ValueError, 'shared'):
+                    trials.run(path, 100, ['first', candidate], measure)
+                self.assertEqual(calls, [])
+                self.assertFalse(path.exists())
+                trials.run(path, 100, [json.loads(json.dumps(candidate))], measure)
+                calls.clear()
+                original = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, 'shared'):
+                    trials.run(path, 100, [candidate], measure)
+                self.assertEqual(calls, [])
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_trials_independent_copies(self):
+        seen = []
+        def measure(c):
+            c[0]['count'] = 1
+            seen.append(c[1].copy())
+            return (80 if c[1].get('count') else 120), True
+        with self.assertRaisesRegex(ValueError, 'shared'):
+            trials.run('cached', 100, [[{}] * 2], measure)
+        candidate = [{}, {}]
+        for _ in range(2):
+            self.assertEqual(trials.run('cached', 100, [candidate, candidate], measure), ('baseline', 100))
+        self.assertEqual(seen, [{}, {}])
+        self.assertEqual(candidate, [{}, {}])
+        immutable = ('a', 1, None)
+        self.assertEqual(trials.run('tuple', 100, [[immutable] * 2], lambda c: (80, True)),
+                         ([immutable, immutable], 80))
+
     def test_trials_reject_lossy_candidate_types(self):
         from collections import OrderedDict, namedtuple
         from enum import IntEnum
