@@ -75,12 +75,13 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     logged = json.loads(json.dumps(candidates, allow_nan=False), object_pairs_hook=unique)
     path = Path(log)
     initial = {'baseline': baseline, 'budget': budget, 'improvement': improvement}
-    if not path.exists():
-        header_line = json.dumps(initial)
-        with path.open('x') as f:
-            f.write(header_line+'\n')
-    contents = path.read_text()
-    header, *rows = (json.loads(line, object_pairs_hook=unique) for line in contents.splitlines())
+    fresh = not path.exists()
+    contents = json.dumps(initial)+'\n' if fresh else path.read_text()
+
+    def decode(line):
+        return json.loads(line, object_pairs_hook=unique)
+
+    header, *rows = map(decode, contents.splitlines())
     separator = '' if contents.endswith('\n') else '\n'
     if len(rows) > budget or any(not isinstance(row, dict) or 'candidate' not in row for row in rows):
         raise ValueError('invalid trial history')
@@ -89,6 +90,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
     def text(value):
         return json.dumps(value, sort_keys=True)
     if (header != initial or type(header['budget']) is not int or not metric(header['baseline'])
+            or Fraction(str(header['baseline'])) != Fraction(str(baseline))
             or type(header['improvement']) not in (int, float)
             or text([x['candidate'] for x in rows]) != text(logged[:len(rows)])):
         raise ValueError('changed baseline, budget or candidates')
@@ -108,10 +110,21 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
             if not improves(value, best[1]):
                 raise ValueError('recorded gain below threshold')
             best = candidate, value
+
+    # Type metadata can nest more deeply than the candidate. Check the full
+    # row and prepare independent callback arguments before spending any attempts.
+    pending = []
     for candidate, entry, kind in list(zip(candidates, logged, types))[len(rows):budget]:
+        row = dict(candidate=entry, types=kind, decision='CRASH', value=None)
+        if decode(json.dumps(row))['types'] != kind:
+            raise ValueError('candidate types change during JSON round trip')
+        pending.append((candidate, copy.deepcopy(candidate), row))
+    if fresh:
+        with path.open('x') as f:
+            f.write(contents)
+    for candidate, argument, row in pending:
         try:
-            # The callback may change its argument. The log and the result keep the original.
-            value, valid = measure(copy.deepcopy(candidate))
+            value, valid = measure(argument)
             if not metric(value):
                 raise ValueError('invalid measurement')
             # A positive integer can exceed Python's decimal digit limit.
@@ -124,7 +137,7 @@ def run(log, baseline, candidates, measure, budget=4, improvement=.05):
         except (Exception, SystemExit):
             decision, value = 'CRASH', None
         with path.open('a') as f:
-            row = dict(candidate=entry, types=kind, decision=decision, value=value)
+            row.update(decision=decision, value=value)
             f.write(separator + json.dumps(row)+'\n')
         separator = ''
     return best

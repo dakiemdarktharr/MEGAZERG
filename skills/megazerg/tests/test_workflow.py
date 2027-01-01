@@ -935,6 +935,87 @@ class Ledger(unittest.TestCase):
                 self.assertEqual(calls, [])
                 self.assertEqual(path.read_bytes(), original)
 
+    def test_trials_nested_round_trip(self):
+        def evaluate(candidate):
+            calls.append(1)
+            return 90, True
+
+        # A list adds two levels to the type description. The exact limit
+        # depends on the interpreter and the number of active frames.
+        for kind, depths in (('list', [50, *range(470, 501)]), ('tuple', [50, 335, 480]),
+                             ('mixed', [50, 450]), ('dict', [50, 480])):
+            for depth in depths:
+                with self.subTest(kind=kind, depth=depth):
+                    candidate = 0
+                    for i in range(depth):
+                        if kind == 'dict':
+                            candidate = {'k': candidate}
+                        elif kind == 'tuple' or (kind == 'mixed' and i % 2):
+                            candidate = (candidate,)
+                        else:
+                            candidate = [candidate]
+                    path = Path(f'{kind}-{depth}')
+                    calls = []
+                    try:
+                        result = trials.run(path, 100, [candidate], evaluate, budget=1)
+                    except (RecursionError, ValueError):
+                        self.assertGreater(depth, 50)
+                        self.assertEqual(calls, [])
+                        self.assertFalse(path.exists())
+                        continue
+                    self.assertEqual(calls, [1])
+                    self.assertEqual(result[1], 90)
+                    original = path.read_bytes()
+                    self.assertEqual(trials.run(path, 100, [candidate], evaluate, budget=1)[1], 90)
+                    self.assertEqual(calls, [1])
+                    self.assertEqual(path.read_bytes(), original)
+
+    def test_trials_preflight_before_first_measurement(self):
+        candidate = 0
+        for _ in range(480):
+            candidate = (candidate,)
+        calls = []
+        def evaluate(c):
+            calls.append(1)
+            return 80, True
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                path = Path(f'pending-{resume}')
+                if resume:
+                    trials.run(path, 100, ['A'], evaluate)
+                original = path.read_bytes() if resume else None
+                calls.clear()
+                try:
+                    trials.run(path, 100, ['A', 'B', candidate], evaluate)
+                except (RecursionError, ValueError):
+                    self.assertEqual(calls, [])
+                    self.assertEqual(path.read_bytes() if path.exists() else None, original)
+                else:
+                    self.assertEqual(len(calls), 2 if resume else 3)
+                    trials.run(path, 100, ['A', 'B', candidate], evaluate)
+                    self.assertEqual(len(calls), 2 if resume else 3)
+
+    def test_trials_decimal_baseline_on_resume(self):
+        integer = 1000000000000000128
+        floating = float(integer)
+        self.assertEqual(integer, floating)
+        for base, changed, expected in ((floating, integer, 'baseline'), (integer, floating, 'A')):
+            with self.subTest(base=base):
+                path = Path(type(base).__name__)
+                calls = []
+                def evaluate(c):
+                    calls.append(c)
+                    return 950000000000000100, True
+                for _ in range(2):
+                    self.assertEqual(trials.run(path, base, ['A'], evaluate)[0], expected)
+                original = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, 'changed baseline'):
+                    trials.run(path, changed, ['A', 'B'], evaluate)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(calls, ['A'])
+        for base in (100, 100.0):
+            self.assertEqual(trials.run('equal', base, ['A'], lambda c: (95, True)), ('A', 95))
+
     def test_trials_metric_digit_limit(self):
         limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
         large = 10 ** (limit or 4300)
