@@ -1,8 +1,10 @@
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -599,9 +601,74 @@ class Ledger(unittest.TestCase):
 
     def test_unc_uses_existing_path_rules(self):
         # No connection to a share. The local device and character checks must not run.
+        self.assertEqual(swarm.workspace_base(Path(r'\\server\share\project')), Path())
         with patch('swarm.os.path.abspath', side_effect=AssertionError('local resolution')):
             for name in ('fresh/raw/NUL', 'fresh/raw/sales?.csv'):
                 swarm.check_windows_output(Path(name), r'\\server\share')
+
+    def deep_folder(self):
+        # Create the fixture independently of the ledger and of Windows' long-path policy.
+        root = Path.cwd()
+        if os.name == 'nt' and not root.drive.startswith('\\\\'):
+            root = Path('\\\\?\\' + str(root))
+        folder = Path('staged-reports/' * 20)
+        (root / folder).mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, root / folder.parts[0])
+        return folder, root / folder
+
+    def test_long_artifact_and_proof(self):
+        folder, disk = self.deep_folder()
+        output = (folder / 'report.txt').as_posix()
+        proof = (folder / 'proof.json').as_posix()
+        self.plan['tasks'] = dict(report=dict(output=output, needs=[], check='one byte'))
+        self.store()
+        def run(op, *args):
+            return swarm.execute('deep', op, args)
+        run('validate', 'plan.json')
+        run('init', 'plan.json')
+        token = run('claim', 'report', 'writer')['records']['report']['token']
+        self.assertEqual(run('packet', 'report', token)['spec']['output'], output)
+        (disk / 'report.txt').write_bytes(b'1')
+        sha = run('submit', 'report', token)['records']['report']['sha256']
+        self.assertEqual(sha, hashlib.sha256(b'1').hexdigest())
+        data = dict(task='report', token=token, sha256=sha, check='one byte',
+                    checker='other', method='read', observed='1 byte', verdict='PASS')
+        (disk / 'proof.json').write_text(json.dumps(data))
+        self.assertTrue(run('verify', 'report', token, proof)['accepted'])
+        (disk / 'proof.json').write_text('changed')
+        self.assertEqual(run('status')['stale'], ['report'])
+        self.assertEqual(run('repair')['ready'], ['report'])
+
+    def test_long_plan_and_output_checks(self):
+        folder, disk = self.deep_folder()
+        (disk / 'plan.json').write_bytes(Path('plan.json').read_bytes())
+        with self.subTest('read plan'):
+            command('validate', (folder / 'plan.json').as_posix())
+        (disk / 'copy.json').hardlink_to('plan.json')
+        for name, reason in [('copy.json', 'hard link'), ('plan.json/file', 'parent'), ('', 'regular file')]:
+            self.plan['tasks']['schema']['output'] = (folder / name).as_posix()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, reason):
+                swarm.validate(self.plan)
+        link_directory('alias', Path.cwd() / folder.parts[0])
+        try:
+            name = (Path('alias', *folder.parts[1:]) / 'plan.json').as_posix()
+            with self.assertRaisesRegex(ValueError, 'symlink|aliased path'):
+                swarm.digest(name)
+        finally:
+            os.rmdir('alias') if os.name == 'nt' else os.unlink('alias')
+
+    def test_long_link_outside_workspace(self):
+        folder, disk = self.deep_folder()
+        with tempfile.TemporaryDirectory() as outside:
+            Path(outside, 'report.txt').write_bytes(b'1')
+            link = disk / 'redirect'
+            link_directory(link, outside)
+            try:
+                for name in ('report.txt', 'missing.txt'):
+                    with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'symlink|outside workspace'):
+                        swarm.local((folder / 'redirect' / name).as_posix())
+            finally:
+                os.rmdir(link) if os.name == 'nt' else link.unlink()
 
     def test_volume_limit_preflight(self):
         if os.name != 'nt':

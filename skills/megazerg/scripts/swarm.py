@@ -52,32 +52,63 @@ def windows_component_limit(directory):
     return None
 
 
-def local(name, *, output=False):
+def workspace_base(cwd):
+    """Use extended Win32 paths only for local drive workspaces."""
+    if os.name == 'nt' and re.fullmatch('[A-Za-z]:', cwd.drive):
+        return Path('\\\\?\\' + os.path.normpath(cwd))
+    return Path()
+
+
+def check_output(path, base, limits):
+    file = base / path
+    require(not file.exists() or file.is_file(), 'output is not a regular file')
+    for parent in path.parents:
+        directory = base / parent
+        if directory.exists():
+            require(directory.is_dir(), 'output parent is not a directory')
+            if parent not in limits:
+                limits[parent] = windows_component_limit(parent)
+            limit = limits[parent]
+            if limit:
+                # A mount point's own name belongs to the enclosing volume.
+                for part in path.relative_to(parent).parts:
+                    require(len(part.encode('utf-16-le')) // 2 <= limit,
+                            f'output component exceeds {limit} UTF-16 units')
+            break
+
+
+def local(name, *, output_limits=None, for_io=False):
     require(isinstance(name, str) and name and not any(c in name for c in ':\\\0'),
             'relative path with forward slashes required')
     p = Path(name)
-    require(not p.is_absolute() and '..' not in p.parts and p.parts, 'path escape')
+    require(not p.anchor and '..' not in p.parts and p.parts, 'path escape')
     # Windows drops trailing dots and spaces, so "a.txt." would open "a.txt".
     require(all(part == part.rstrip('. ') for part in p.parts), 'name ends with a dot or space')
-    if output and os.name == 'nt':
-        check_windows_output(p, Path.cwd().drive)
+    cwd = Path.cwd()
+    base = workspace_base(cwd)
+    # An extended path bypasses DOS device handling. Check ordinary names first.
+    if os.name == 'nt':
+        check_windows_output(p, cwd.drive)
+    file = base / p
     for f in (p, *p.parents):
-        require(not f.is_symlink(), 'symlink')
+        require(not (base / f).is_symlink(), 'symlink')
     try:
-        real, root = p.resolve(), Path.cwd().resolve()
+        real, root = file.resolve(), base.resolve()
     except RuntimeError as e:  # Python before 3.13 reports a loop of links this way.
         raise ValueError(str(e)) from None
     require(real.is_relative_to(root), 'outside workspace')
     # A junction or a short 8.3 name inside the workspace gives one file a second path.
     require(real.relative_to(root).as_posix().casefold() == p.as_posix().casefold(), 'aliased path')
+    if output_limits is not None:
+        check_output(p, base, output_limits)
     with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-        info = p.stat()
+        info = file.stat()
         require(not stat.S_ISREG(info.st_mode) or info.st_nlink == 1, 'hard link')
-    return p
+    return file if for_io else p
 
 
 def digest(name):
-    p = local(name)
+    p = local(name, for_io=True)
     require(p.is_file() and p.stat().st_size, f'missing or empty {name}')
     h = hashlib.sha256()
     with p.open('rb') as f:
@@ -103,7 +134,7 @@ def parse(text):
 
 
 def read_plan(name):
-    return parse(local(name).read_text(encoding='utf-8-sig'))
+    return parse(local(name, for_io=True).read_text(encoding='utf-8-sig'))
 
 
 def ordered(tasks):
@@ -151,20 +182,7 @@ def validate(plan, source=None):
     for name, spec in tasks.items():
         require(valid_id(name) and isinstance(spec, dict), 'task')
         require(all(isinstance(spec.get(k), str) and spec[k].strip() for k in ('check', 'output')), 'check/output')
-        path = local(spec['output'], output=True)
-        require(not path.exists() or path.is_file(), 'output is not a regular file')
-        for parent in path.parents:
-            if parent.exists():
-                require(parent.is_dir(), 'output parent is not a directory')
-                if parent not in limits:
-                    limits[parent] = windows_component_limit(parent)
-                limit = limits[parent]
-                if limit:
-                    # A mount point's own name belongs to the enclosing volume.
-                    for part in path.relative_to(parent).parts:
-                        require(len(part.encode('utf-16-le')) // 2 <= limit,
-                                f'output component exceeds {limit} UTF-16 units')
-                break
+        path = local(spec['output'], output_limits=limits)
         out = path.as_posix().casefold()
         require(not out.startswith('.swarm/') and out != '.swarm', 'state output')
         outputs.append(out)
@@ -327,7 +345,7 @@ def change(state, op, args, read=digest):
         r.update(status='VERIFYING', sha256=read(spec['output']))
         return
     require(op == 'verify' and r['status'] == 'VERIFYING', 'submit first')
-    report = local(args[2])
+    report = local(args[2], for_io=True)
     check_proof_paths(plan, records, args[2])
     # Bind the verdict to the exact bytes parsed, even if the file is swapped and restored.
     require(report.is_file() and report.stat().st_size, f'missing or empty {args[2]}')
