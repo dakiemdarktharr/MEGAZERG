@@ -16,6 +16,8 @@
     "test_check.Gate.test_interrupt_leaves_no_child",
     "test_check.Gate.test_isolated_nested_coroutine",
     "test_check.Gate.test_late_interrupt",
+    "test_check.Gate.test_method_named_test_case",
+    "test_check.Gate.test_named_case_subtest_outcomes",
     "test_check.Gate.test_omitted",
     "test_check.Gate.test_pass",
     "test_check.Gate.test_printed_success_is_ignored",

@@ -43,6 +43,49 @@ class Gate(unittest.TestCase):
                                                  skipped=0, expected_failures=0, not_run=0))
         self.assertEqual(receipt['outcomes'], {'test_sample.T.test_a': 'passed'})
 
+    def test_method_named_test_case(self):
+        p, receipt = self.check('def test_case(self): self.assertEqual(2 + 2, 4)', ['test_case'], '--no-skips')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(receipt['verdict'], 'PASS')
+        self.assertEqual(receipt['outcomes'], {'test_sample.T.test_case': 'passed'})
+        self.assertEqual([receipt['counts'][k] for k in ('discovered', 'executed', 'passed')], [1, 1, 1])
+
+    def test_named_case_subtest_outcomes(self):
+        source = """
+            def test_case(self):
+                with self.subTest(outer=1):
+                    with self.subTest(inner=1):
+                        self.skipTest('optional')
+            def test_other(self):
+                with self.subTest(outer=2):
+                    with self.subTest(inner=2):
+                        self.assertEqual(1, 1)
+        """
+        names = ['test_case', 'test_other']
+        for flags, code in (([], 0), (['--no-skips'], 1)):
+            with self.subTest(flags=flags):
+                p, receipt = self.check(source, names, *flags, may_skip=['test_case'])
+                self.assertEqual(p.returncode, code, p.stderr)
+                self.assertIsNotNone(receipt, p.stderr)
+                self.assertEqual(receipt['outcomes'], {'test_sample.T.test_case': 'skipped',
+                                                       'test_sample.T.test_other': 'passed'})
+        mixed = """
+            def test_case(self):
+                with self.subTest(outer=1):
+                    with self.subTest(inner=1): self.fail()
+                    with self.subTest(inner=2): self.skipTest('later')
+            def test_other(self):
+                with self.subTest(outer=2):
+                    with self.subTest(inner=1): self.skipTest('earlier')
+                    with self.subTest(inner=2): raise RuntimeError()
+                    with self.subTest(inner=3): self.fail()
+        """
+        p, receipt = self.check(mixed, names, may_skip=names)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIsNotNone(receipt, p.stderr)
+        self.assertEqual(receipt['outcomes'], {'test_sample.T.test_case': 'failed',
+                                               'test_sample.T.test_other': 'error'})
+
     def test_zero_tests(self):
         self.assertEqual(self.rejected(None, ['test_a'], reason='no tests discovered')['discovered'], 0)
         p, receipt = self.check('def test_a(self): pass', [])

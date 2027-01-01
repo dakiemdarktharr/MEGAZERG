@@ -39,7 +39,8 @@ class Outcomes(unittest.TextTestResult):
         self.seen = {}
 
     def note(self, test, outcome):
-        key = getattr(test, 'test_case', test).id()
+        # A regular TestCase can itself define a method named test_case.
+        key = test.test_case.id() if isinstance(test, unittest.case._SubTest) else test.id()
         self.seen[key] = max(self.seen.get(key, outcome), outcome, key=RANK.index)
 
     def addSuccess(self, test):
